@@ -1,0 +1,133 @@
+import { useState } from 'react';
+import type { GitHubSettings } from '../types';
+import { GitHubRemote } from '../sync/GitHubRemote';
+import { Icon } from './Icon';
+
+interface Props {
+  settings: GitHubSettings | null;
+  noteCount: number;
+  onSave: (s: GitHubSettings | null) => Promise<void>;
+  onExport: () => void;
+  onBack: () => void;
+}
+
+const EMPTY: GitHubSettings = { token: '', owner: '', repo: '', branch: '' };
+
+export function Settings({ settings, noteCount, onSave, onExport, onBack }: Props) {
+  const [form, setForm] = useState<GitHubSettings>(settings ?? EMPTY);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const set = (k: keyof GitHubSettings) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setForm({ ...form, [k]: e.target.value });
+
+  const filled = form.token.trim() && form.owner.trim() && form.repo.trim();
+
+  async function test() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const files = await new GitHubRemote(form).list();
+      setMsg({ ok: true, text: `연결 성공: 저장소에 .md 파일 ${files.size}개` });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save() {
+    setBusy(true);
+    try {
+      await onSave(filled ? { ...form, owner: form.owner.trim(), repo: form.repo.trim(), branch: form.branch.trim() } : null);
+      setMsg({ ok: true, text: filled ? '저장했습니다. 동기화를 시작합니다.' : '동기화를 껐습니다.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="panel settings">
+      <header className="bar">
+        <button className="icon-btn" onClick={onBack} aria-label="뒤로">
+          <Icon name="back" size={26} />
+        </button>
+        <h1 className="bar-title">설정</h1>
+      </header>
+      <div className="settings-body">
+        <section>
+          <h2>GitHub 동기화</h2>
+          <p className="muted small">
+            노트를 비공개 GitHub 저장소에 <code>.md</code> 파일로 저장합니다. 토큰은 이 기기 안에만 저장됩니다.
+          </p>
+          <label>
+            소유자 (사용자 이름)
+            <input value={form.owner} onChange={set('owner')} placeholder="my-github-id" autoCapitalize="off" autoCorrect="off" />
+          </label>
+          <label>
+            저장소 이름
+            <input value={form.repo} onChange={set('repo')} placeholder="my-notes" autoCapitalize="off" autoCorrect="off" />
+          </label>
+          <label>
+            브랜치 <span className="muted small">(비우면 기본 브랜치)</span>
+            <input value={form.branch} onChange={set('branch')} placeholder="main" autoCapitalize="off" autoCorrect="off" />
+          </label>
+          <label>
+            개인 액세스 토큰
+            <input
+              type="password"
+              value={form.token}
+              onChange={set('token')}
+              placeholder="github_pat_…"
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="off"
+            />
+          </label>
+          <div className="row">
+            <button className="btn" onClick={test} disabled={!filled || busy}>
+              연결 테스트
+            </button>
+            <button className="btn primary" onClick={save} disabled={busy}>
+              저장
+            </button>
+          </div>
+          {msg && <p className={msg.ok ? 'ok' : 'err'}>{msg.text}</p>}
+          <details className="help">
+            <summary>토큰 만드는 방법</summary>
+            <ol>
+              <li>GitHub에서 노트용 비공개 저장소를 만듭니다 (비어 있어도 됩니다).</li>
+              <li>
+                GitHub → Settings → Developer settings → Personal access tokens → <b>Fine-grained tokens</b> → Generate new
+                token
+              </li>
+              <li>Repository access: <b>Only select repositories</b> → 노트 저장소 하나만 선택</li>
+              <li>Permissions → Repository permissions → <b>Contents: Read and write</b></li>
+              <li>만료일을 정하고 생성한 토큰을 위에 붙여 넣습니다.</li>
+            </ol>
+          </details>
+          {settings && (
+            <button className="btn link danger" onClick={() => { setForm(EMPTY); }}>
+              입력값 지우기 (저장을 눌러야 적용)
+            </button>
+          )}
+        </section>
+        <section>
+          <h2>백업</h2>
+          <p className="muted small">전체 노트 {noteCount}개를 zip 파일로 내려받습니다.</p>
+          <button className="btn" onClick={onExport} disabled={!noteCount}>
+            zip으로 내보내기
+          </button>
+        </section>
+        <section>
+          <h2>휴대폰에 설치</h2>
+          <p className="muted small">
+            아이폰: Safari에서 공유 버튼 → <b>홈 화면에 추가</b>
+            <br />
+            안드로이드: Chrome 메뉴(⋮) → <b>홈 화면에 추가</b> 또는 <b>앱 설치</b>
+          </p>
+        </section>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,58 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { Note, SyncBase } from '../types';
+import type { StorageAdapter } from './StorageAdapter';
+
+interface Schema extends DBSchema {
+  notes: { key: string; value: Note };
+  bases: { key: string; value: SyncBase };
+  settings: { key: string; value: unknown };
+}
+
+export class IndexedDBStorage implements StorageAdapter {
+  private db: Promise<IDBPDatabase<Schema>>;
+
+  constructor(name = 'md-notes') {
+    this.db = openDB<Schema>(name, 1, {
+      upgrade(db) {
+        db.createObjectStore('notes', { keyPath: 'path' });
+        db.createObjectStore('bases', { keyPath: 'path' });
+        db.createObjectStore('settings');
+      },
+    });
+  }
+
+  async listNotes(includeDeleted = false) {
+    const all = await (await this.db).getAll('notes');
+    return includeDeleted ? all : all.filter((n) => !n.deleted);
+  }
+  async getNote(path: string) {
+    return (await this.db).get('notes', path);
+  }
+  async putNote(note: Note) {
+    await (await this.db).put('notes', note);
+  }
+  async removeNote(path: string) {
+    await (await this.db).delete('notes', path);
+  }
+  async listBases() {
+    return (await this.db).getAll('bases');
+  }
+  async getBase(path: string) {
+    return (await this.db).get('bases', path);
+  }
+  async putBase(base: SyncBase) {
+    await (await this.db).put('bases', base);
+  }
+  async removeBase(path: string) {
+    await (await this.db).delete('bases', path);
+  }
+  async clearBases() {
+    await (await this.db).clear('bases');
+  }
+  async getSetting<T>(key: string) {
+    return (await (await this.db).get('settings', key)) as T | undefined;
+  }
+  async setSetting<T>(key: string, value: T) {
+    await (await this.db).put('settings', value, key);
+  }
+}

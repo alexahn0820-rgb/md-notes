@@ -11,6 +11,7 @@ import { findBacklinks, resolveLink } from './lib/links';
 import { folderOf, stemOf, titleOf, toNotePath, uniquePath } from './lib/paths';
 import { previewLine, searchNotes } from './lib/search';
 import { exportZip } from './lib/exportZip';
+import { planZipImport } from './lib/importZip';
 
 const storage = new IndexedDBStorage();
 const SAVE_DELAY = 500;
@@ -326,6 +327,26 @@ export default function App() {
     [reload],
   );
 
+  const importZip = useCallback(
+    async (file: File) => {
+      await flushAll();
+      const live = (await storage.listNotes()).map((n) => [n.path, n.content] as const);
+      const plan = planZipImport(new Uint8Array(await file.arrayBuffer()), new Map(live));
+      const now = Date.now();
+      // 삭제 표시만 남은 경로에 들어가는 노트는 다음 동기화 때 수정으로 처리된다
+      for (const n of plan.notes) await storage.putNote({ ...n, updatedAt: now });
+      await reload();
+      if (plan.notes.length && settingsRef.current) scheduleSync(1000);
+
+      const parts = [`노트 ${plan.notes.length}개를 불러왔습니다`];
+      if (plan.renamed) parts.push(`이름이 겹쳐 "(가져옴)"을 붙인 노트 ${plan.renamed}개`);
+      if (plan.duplicates) parts.push(`내용이 같아 건너뛴 노트 ${plan.duplicates}개`);
+      if (plan.skipped) parts.push(`.md가 아니라 건너뛴 파일 ${plan.skipped}개`);
+      return parts.join(' · ');
+    },
+    [flushAll, reload, scheduleSync],
+  );
+
   // ---------- 표시 ----------
   const status = (() => {
     if (!settings) return { label: '로컬 전용', cls: 'local', title: '설정에서 GitHub 동기화를 켜세요' };
@@ -484,6 +505,7 @@ export default function App() {
         noteCount={notes.length}
         onSave={saveSettings}
         onExport={() => exportZip(notes)}
+        onImport={importZip}
         onBack={back}
       />
     ) : (

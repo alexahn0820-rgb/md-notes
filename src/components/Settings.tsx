@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { GitHubSettings } from '../types';
 import { GitHubRemote } from '../sync/GitHubRemote';
 import { Icon } from './Icon';
@@ -8,15 +8,35 @@ interface Props {
   noteCount: number;
   onSave: (s: GitHubSettings | null) => Promise<void>;
   onExport: () => void;
+  /** 결과 메시지를 돌려준다 */
+  onImport: (file: File) => Promise<string>;
   onBack: () => void;
 }
 
 const EMPTY: GitHubSettings = { token: '', owner: '', repo: '', branch: '' };
 
-export function Settings({ settings, noteCount, onSave, onExport, onBack }: Props) {
+export function Settings({ settings, noteCount, onSave, onExport, onImport, onBack }: Props) {
   const [form, setForm] = useState<GitHubSettings>(settings ?? EMPTY);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [importMsg, setImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [importing, setImporting] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function importFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // 같은 파일을 다시 골라도 동작하게
+    if (!file) return;
+    setImporting(true);
+    setImportMsg(null);
+    try {
+      setImportMsg({ ok: true, text: await onImport(file) });
+    } catch (err) {
+      setImportMsg({ ok: false, text: `불러오지 못했습니다: ${err instanceof Error ? err.message : String(err)}` });
+    } finally {
+      setImporting(false);
+    }
+  }
 
   const set = (k: keyof GitHubSettings) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm({ ...form, [k]: e.target.value });
@@ -114,10 +134,26 @@ export function Settings({ settings, noteCount, onSave, onExport, onBack }: Prop
         </section>
         <section>
           <h2>백업</h2>
-          <p className="muted small">전체 노트 {noteCount}개를 zip 파일로 내려받습니다.</p>
-          <button className="btn" onClick={onExport} disabled={!noteCount}>
-            zip으로 내보내기
-          </button>
+          <p className="muted small">
+            전체 노트 {noteCount}개를 zip 파일로 내려받거나, zip 파일 안의 <code>.md</code> 파일을 노트로 불러옵니다.
+            이름이 같은 노트가 있으면 덮어쓰지 않고 "(가져옴)"을 붙여 따로 저장합니다.
+          </p>
+          <div className="row">
+            <button className="btn" onClick={onExport} disabled={!noteCount}>
+              zip으로 내보내기
+            </button>
+            <button className="btn" onClick={() => fileRef.current?.click()} disabled={importing}>
+              {importing ? '불러오는 중…' : 'zip 불러오기'}
+            </button>
+          </div>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".zip,application/zip,application/x-zip-compressed"
+            hidden
+            onChange={(e) => void importFile(e)}
+          />
+          {importMsg && <p className={importMsg.ok ? 'ok' : 'err'}>{importMsg.text}</p>}
         </section>
         <section>
           <h2>휴대폰에 설치</h2>

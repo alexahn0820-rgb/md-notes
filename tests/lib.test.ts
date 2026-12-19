@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { extractLinks, findBacklinks, resolveLink } from '../src/lib/links';
 import { searchNotes } from '../src/lib/search';
 import { toNotePath } from '../src/lib/paths';
+import { strToU8, zipSync } from 'fflate';
+import { buildZip } from '../src/lib/exportZip';
+import { planZipImport } from '../src/lib/importZip';
 
 const note = (path: string, content: string) => ({ path, content, updatedAt: 0 });
 
@@ -36,5 +39,58 @@ describe('경로', () => {
     expect(toNotePath('a:b?')).toBe('ab.md');
     expect(toNotePath('  ')).toBeNull();
     expect(toNotePath('.git/x')).toBeNull();
+  });
+});
+
+describe('zip 불러오기', () => {
+  const zipOf = (files: Record<string, string>) =>
+    zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])));
+
+  it('내보낸 zip을 그대로 다시 불러온다 (한글 경로, 폴더 포함)', () => {
+    const notes = [note('회의록.md', '# 회의\n\n내용'), note('일기/2026-12-19.md', '오늘 [[회의록]]')];
+    const plan = planZipImport(buildZip(notes), new Map());
+    expect(plan.notes).toEqual(notes.map(({ path, content }) => ({ path, content })).sort((a, b) => a.path.localeCompare(b.path)));
+    expect(plan).toMatchObject({ renamed: 0, duplicates: 0, skipped: 0 });
+  });
+
+  it('이름이 겹치면 덮어쓰지 않고 "(가져옴)"을 붙이고, 내용이 같으면 건너뛴다', () => {
+    const existing = new Map([
+      ['a.md', '기존'],
+      ['a (가져옴).md', '예전에 가져온 것'],
+      ['b.md', '같음'],
+    ]);
+    const plan = planZipImport(zipOf({ 'a.md': '새 내용', 'b.md': '같음', 'c.md': 'c' }), existing);
+    expect(plan.notes).toEqual([
+      { path: 'a (가져옴) 2.md', content: '새 내용' },
+      { path: 'c.md', content: 'c' },
+    ]);
+    expect(plan).toMatchObject({ renamed: 1, duplicates: 1, skipped: 0 });
+  });
+
+  it('.md가 아닌 파일, 숨김 파일, __MACOSX는 건너뛰고 BOM과 CRLF를 정리한다', () => {
+    const plan = planZipImport(
+      zipOf({
+        'notes/x.md': '\uFEFF첫 줄\r\n둘째 줄',
+        'image.png': 'png',
+        '.obsidian/app.md': '{}',
+        '__MACOSX/notes/._x.md': '',
+      }),
+      new Map(),
+    );
+    expect(plan.notes).toEqual([{ path: 'notes/x.md', content: '첫 줄\n둘째 줄' }]);
+    expect(plan.skipped).toBe(3);
+  });
+
+  it('UTF-8 표시가 없는 옛 Windows 한글(CP949) 파일 이름도 읽는다', () => {
+    // "가.md" 를 CP949로: 가 = B0 A1
+    const name = new Uint8Array([0xb0, 0xa1, 0x2e, 0x6d, 0x64]);
+    // 같은 길이의 ASCII 이름 "XXXXX"로 만든 뒤 이름 바이트만 바꿔 넣는다
+    const zip = zipSync({ 'XXXXX': strToU8('내용') });
+    const bytes = Uint8Array.from(zip);
+    const marker = strToU8('XXXXX');
+    for (let i = 0; i <= bytes.length - marker.length; i++) {
+      if (marker.every((b, j) => bytes[i + j] === b)) bytes.set(name, i);
+    }
+    expect(planZipImport(bytes, new Map()).notes).toEqual([{ path: '가.md', content: '내용' }]);
   });
 });

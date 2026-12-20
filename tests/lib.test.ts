@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { extractLinks, findBacklinks, resolveLink } from '../src/lib/links';
 import { searchNotes } from '../src/lib/search';
-import { toNotePath } from '../src/lib/paths';
+import { quickMemoPath, toNotePath } from '../src/lib/paths';
+import { displayDate, localIso, splitFrontmatter, withCreated } from '../src/lib/frontmatter';
+import { previewLine } from '../src/lib/search';
 import { strToU8, zipSync } from 'fflate';
 import { buildZip } from '../src/lib/exportZip';
 import { planZipImport } from '../src/lib/importZip';
@@ -92,5 +94,39 @@ describe('zip 불러오기', () => {
       if (marker.every((b, j) => bytes[i + j] === b)) bytes.set(name, i);
     }
     expect(planZipImport(bytes, new Map()).notes).toEqual([{ path: '가.md', content: '내용' }]);
+  });
+});
+
+describe('작성일과 빠른 메모', () => {
+  const d = new Date(2026, 11, 20, 15, 30, 5);
+
+  it('새 노트 앞에 작성일 속성을 붙이고 다시 읽는다', () => {
+    const content = withCreated('# 회의\n\n내용', d);
+    expect(content.startsWith(`---\ncreated: ${localIso(d)}\n---\n\n`)).toBe(true);
+    const { meta, body } = splitFrontmatter(content);
+    expect(meta.created).toBe(localIso(d));
+    expect(body).toBe('# 회의\n\n내용');
+    expect(displayDate(meta.created)).toBe('2026-12-20 15:30');
+  });
+
+  it('기기 시간대가 붙은 ISO 형식으로 기록한다', () => {
+    expect(localIso(d)).toMatch(/^2026-12-20T15:30:05[+-]\d{2}:\d{2}$/);
+  });
+
+  it('속성이 없거나 본문 중간의 --- 는 건드리지 않는다', () => {
+    expect(splitFrontmatter('그냥 본문\n---\n아래')).toEqual({ meta: {}, body: '그냥 본문\n---\n아래' });
+  });
+
+  it('목록 미리보기와 검색은 속성 영역을 무시한다', () => {
+    const n = note('a.md', withCreated('첫 줄입니다', d));
+    expect(previewLine(n.content)).toBe('첫 줄입니다');
+    expect(previewLine(withCreated('', d))).toBe('');
+    expect(searchNotes([n], 'created')).toEqual([]);
+    expect(searchNotes([n], '첫 줄').map((h) => h.snippet)).toEqual(['첫 줄입니다']);
+  });
+
+  it('빠른 메모는 inbox/날짜 시각.md, 겹치면 번호를 붙인다', () => {
+    expect(quickMemoPath(d, () => false)).toBe('inbox/2026-12-20 1530.md');
+    expect(quickMemoPath(d, (p) => p === 'inbox/2026-12-20 1530.md')).toBe('inbox/2026-12-20 1530 2.md');
   });
 });

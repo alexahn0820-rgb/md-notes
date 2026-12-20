@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { renderMarkdown } from '../lib/markdown';
+import { displayDate, splitFrontmatter } from '../lib/frontmatter';
 
 interface Props {
   content: string;
@@ -8,7 +9,8 @@ interface Props {
 }
 
 export function Preview({ content, exists, onLink }: Props) {
-  const html = useMemo(() => renderMarkdown(content, exists), [content, exists]);
+  const { meta, body } = useMemo(() => splitFrontmatter(content), [content]);
+  const html = useMemo(() => renderMarkdown(body, exists), [body, exists]);
   return (
     <div
       className="preview"
@@ -25,7 +27,8 @@ export function Preview({ content, exists, onLink }: Props) {
         }
       }}
     >
-      {content.trim() ? (
+      {meta.created && <p className="note-meta">작성 {displayDate(meta.created)}</p>}
+      {body.trim() ? (
         <div dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
         <p className="muted">내용이 없습니다. 편집 버튼을 눌러 작성하세요.</p>

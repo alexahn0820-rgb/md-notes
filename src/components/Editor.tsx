@@ -112,7 +112,11 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(
       }),
     });
     viewRef.current = view;
-    if (autoFocus) view.focus();
+    if (autoFocus) {
+      // 빠른 메모: 커서를 본문 끝에 두고 바로 입력
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      view.focus();
+    }
     return () => {
       view.destroy();
       viewRef.current = null;

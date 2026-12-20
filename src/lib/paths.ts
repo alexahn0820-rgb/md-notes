@@ -42,6 +42,12 @@ export function uniquePath(desired: string, exists: (p: string) => boolean): str
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
+/** 빠른 메모 경로: "inbox/2026-12-20 1530.md" */
+export function quickMemoPath(date: Date, exists: (p: string) => boolean): string {
+  const d = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}${pad(date.getMinutes())}`;
+  return uniquePath(`inbox/${d}.md`, exists);
+}
+
 /** "제목 (충돌 2026-12-15 1530).md" */
 export function conflictPath(path: string, date: Date, exists: (p: string) => boolean): string {
   const d = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}${pad(date.getMinutes())}`;

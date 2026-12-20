@@ -21,6 +21,10 @@ export default defineConfig({
         display: 'standalone',
         background_color: '#ffffff',
         theme_color: '#4f46e5',
+        // 안드로이드·PC: 앱 아이콘을 길게 누르거나 오른쪽 클릭하면 "빠른 메모"
+        shortcuts: [
+          { name: '빠른 메모', short_name: '메모', url: './?memo=1', icons: [{ src: 'pwa-192.png', sizes: '192x192' }] },
+        ],
         icons: [
           { src: 'pwa-192.png', sizes: '192x192', type: 'image/png' },
           { src: 'pwa-512.png', sizes: '512x512', type: 'image/png' },

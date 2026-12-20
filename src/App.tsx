@@ -8,7 +8,8 @@ import { Preview } from './components/Preview';
 import { Settings } from './components/Settings';
 import { Icon } from './components/Icon';
 import { findBacklinks, resolveLink } from './lib/links';
-import { folderOf, stemOf, titleOf, toNotePath, uniquePath } from './lib/paths';
+import { folderOf, quickMemoPath, stemOf, titleOf, toNotePath, uniquePath } from './lib/paths';
+import { splitFrontmatter, withCreated } from './lib/frontmatter';
 import { previewLine, searchNotes } from './lib/search';
 import { exportZip } from './lib/exportZip';
 import { planZipImport } from './lib/importZip';
@@ -43,6 +44,10 @@ export default function App() {
   const [settings, setSettings] = useState<GitHubSettings | null>(null);
   const [sync, setSync] = useState<{ state: SyncState; message?: string; at?: number }>({ state: 'idle' });
   const [justCreated, setJustCreated] = useState<string | null>(null);
+  /** 열자마자 본문에 커서를 둘 노트 (빠른 메모) */
+  const [focusBody, setFocusBody] = useState<string | null>(null);
+  /** 아무것도 쓰지 않고 나가면 지울 빠른 메모 */
+  const quickMemos = useRef(new Set<string>());
   const [toast, setToast] = useState<string | null>(null);
 
   const pending = useRef(new Map<string, { note: Note; timer: number }>());
@@ -248,7 +253,8 @@ export default function App() {
       const base = (desired && toNotePath(desired)) || '제목 없음.md';
       // 삭제 표시만 남은 경로는 새 노트로 덮어써도 된다 (다음 동기화 때 수정으로 처리됨)
       const path = uniquePath(base, (p) => notes.some((n) => n.path === p));
-      const note: Note = { path, content: initial, updatedAt: Date.now() };
+      const now = new Date();
+      const note: Note = { path, content: withCreated(initial, now), updatedAt: now.getTime() };
       await storage.putNote(note);
       await reload();
       setMode('edit');
@@ -258,6 +264,45 @@ export default function App() {
     },
     [notes, reload, openNote],
   );
+
+  /** 제목을 묻지 않고 inbox/날짜 시각.md 를 만들어 바로 쓰기 시작한다 */
+  const quickMemo = useCallback(async () => {
+    const now = new Date();
+    const path = quickMemoPath(now, (p) => notes.some((n) => n.path === p));
+    await storage.putNote({ path, content: withCreated('', now), updatedAt: now.getTime() });
+    quickMemos.current.add(path);
+    await reload();
+    setMode('edit');
+    setJustCreated(null);
+    setFocusBody(path);
+    await openNote(path);
+  }, [notes, reload, openNote]);
+
+  // 빠른 메모를 열었다가 아무것도 쓰지 않고 나가면 빈 메모를 남기지 않는다
+  const openPath = nav.view === 'note' ? nav.path : undefined;
+  useEffect(() => {
+    for (const path of [...quickMemos.current]) {
+      if (path === openPath) continue;
+      quickMemos.current.delete(path);
+      void (async () => {
+        await flushOne(path);
+        const n = await storage.getNote(path);
+        if (n && !n.deleted && !splitFrontmatter(n.content).body.trim() && !bases.has(path)) {
+          await storage.removeNote(path);
+          await reload();
+        }
+      })();
+    }
+  }, [openPath, flushOne, bases, reload]);
+
+  // 앱 아이콘 바로가기(./?memo=1)로 열면 빠른 메모부터
+  const memoFromUrl = useRef(new URLSearchParams(location.search).has('memo'));
+  useEffect(() => {
+    if (!loaded || !memoFromUrl.current) return;
+    memoFromUrl.current = false;
+    history.replaceState(history.state, '', location.pathname);
+    void quickMemo();
+  }, [loaded, quickMemo]);
 
   const deleteNote = useCallback(
     async (note: Note) => {
@@ -421,6 +466,9 @@ export default function App() {
         )}
         {results && !results.length && <li className="empty">"{query}" 검색 결과가 없습니다.</li>}
       </ul>
+      <button className="fab secondary" onClick={() => void quickMemo()} aria-label="빠른 메모" title="빠른 메모">
+        <Icon name="memo" size={22} />
+      </button>
       <button className="fab" onClick={() => void createNote()} aria-label="새 노트">
         <Icon name="plus" size={28} />
       </button>
@@ -472,6 +520,7 @@ export default function App() {
             value={current.content}
             onChange={(v) => updateContent(current.path, v)}
             linkOptions={linkOptions}
+            autoFocus={focusBody === current.path}
           />
         ) : (
           <Preview content={current.content} exists={linkExists} onLink={(t) => void followLink(t)} />

@@ -1,4 +1,4 @@
-import type { Note, SyncBase } from '../types';
+import type { Note, StoredFile, SyncBase } from '../types';
 
 /**
  * 기기 내 저장소 인터페이스.
@@ -15,6 +15,11 @@ export interface StorageAdapter {
   putBase(base: SyncBase): Promise<void>;
   removeBase(path: string): Promise<void>;
   clearBases(): Promise<void>;
+
+  /** 첨부 파일 */
+  getFile(path: string): Promise<StoredFile | undefined>;
+  putFile(file: StoredFile): Promise<void>;
+  listFiles(): Promise<StoredFile[]>;
 
   getSetting<T>(key: string): Promise<T | undefined>;
   setSetting<T>(key: string, value: T): Promise<void>;

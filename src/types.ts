@@ -14,6 +14,21 @@ export interface SyncBase {
   content: string;
 }
 
+/** 이미지 같은 첨부 파일 (attachments/…) */
+export interface StoredFile {
+  path: string;
+  data: Blob;
+  /** GitHub에 올라가 있으면 true */
+  uploaded: boolean;
+}
+
+/** 휴지통에 든 노트 */
+export interface TrashItem {
+  path: string;
+  content: string;
+  deletedAt: number;
+}
+
 export interface GitHubSettings {
   token: string;
   owner: string;

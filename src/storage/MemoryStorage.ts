@@ -1,4 +1,4 @@
-import type { Note, SyncBase } from '../types';
+import type { Note, StoredFile, SyncBase } from '../types';
 import type { StorageAdapter } from './StorageAdapter';
 
 /** 테스트용 메모리 저장소 */
@@ -6,6 +6,7 @@ export class MemoryStorage implements StorageAdapter {
   notes = new Map<string, Note>();
   bases = new Map<string, SyncBase>();
   settings = new Map<string, unknown>();
+  files = new Map<string, StoredFile>();
 
   async listNotes(includeDeleted = false) {
     const all = [...this.notes.values()].map((n) => ({ ...n }));
@@ -36,6 +37,16 @@ export class MemoryStorage implements StorageAdapter {
   }
   async clearBases() {
     this.bases.clear();
+  }
+  async getFile(path: string) {
+    const f = this.files.get(path);
+    return f && { ...f };
+  }
+  async putFile(file: StoredFile) {
+    this.files.set(file.path, { ...file });
+  }
+  async listFiles() {
+    return [...this.files.values()].map((f) => ({ ...f }));
   }
   async getSetting<T>(key: string) {
     return this.settings.get(key) as T | undefined;

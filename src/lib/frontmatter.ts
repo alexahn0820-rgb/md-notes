@@ -50,7 +50,7 @@ export function localIso(d: Date): string {
   );
 }
 
-/** 새 노트 내용 앞에 작성일 속성을 붙인다 */
+/** 작성일 속성만 붙인다 (예전 형식. 새 노트는 newNoteContent를 쓴다) */
 export function withCreated(body: string, d: Date): string {
   return `---\ncreated: ${localIso(d)}\n---\n\n${body}`;
 }
@@ -59,4 +59,71 @@ export function withCreated(body: string, d: Date): string {
 export function displayDate(value: string): string {
   const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(value);
   return m ? `${m[1]} ${m[2]}` : value;
+}
+
+/** "a, b" 또는 "[a, "b"]" → ["a", "b"] */
+export function parseList(value: string | undefined): string[] {
+  if (!value) return [];
+  return value
+    .replace(/^\[|\]$/g, '')
+    .split(',')
+    .map((v) => v.trim().replace(/^["']|["']$/g, '').trim())
+    .filter(Boolean);
+}
+
+export type PropValue = string | string[] | boolean | null;
+
+const needsQuote = (v: string) => /^[\s\-?:,[\]{}#&*!|>'"%@`]|: |\s#|^(true|false|null|yes|no)$/i.test(v);
+const quote = (v: string) => (needsQuote(v) ? JSON.stringify(v) : v);
+
+function formatValue(v: Exclude<PropValue, null>): string {
+  if (Array.isArray(v)) return `[${v.map(quote).join(', ')}]`;
+  if (typeof v === 'boolean') return String(v);
+  return quote(v);
+}
+
+/**
+ * 속성 값을 바꾼다. null이면 지운다. 다른 줄(주석, 순서, 모르는 키)은 그대로 둔다.
+ * 속성 영역이 없으면 새로 만든다.
+ */
+export function updateFrontmatter(content: string, updates: Record<string, PropValue>): string {
+  const m = FM.exec(content);
+  const lines = m ? m[1].split(/\r?\n/) : [];
+  const rest = m ? content.slice(m[0].length) : content.length ? `\n${content}` : '';
+
+  for (const [key, value] of Object.entries(updates)) {
+    // key: 줄과 그 아래 "  - 항목" 줄들을 찾는다
+    let start = -1;
+    let end = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const k = lines[i].slice(0, lines[i].indexOf(':')).trim();
+      if (lines[i].indexOf(':') > 0 && k === key && !/^\s/.test(lines[i])) {
+        start = i;
+        end = i + 1;
+        while (end < lines.length && /^\s*-\s+/.test(lines[end])) end++;
+        break;
+      }
+    }
+    const empty = value === null || value === '' || (Array.isArray(value) && !value.length);
+    if (empty) {
+      if (start >= 0) lines.splice(start, end - start);
+      continue;
+    }
+    const line = `${key}: ${formatValue(value as Exclude<PropValue, null>)}`;
+    if (start >= 0) lines.splice(start, end - start, line);
+    else lines.push(line);
+  }
+  if (!lines.length) return rest.replace(/^\r?\n/, '');
+  return `---\n${lines.join('\n')}\n---\n${rest}`;
+}
+
+/** 이름을 바꿔도 변하지 않는 노트 식별자. 시간순으로 정렬된다: 20261221-k3f9q2 */
+export function newId(d = new Date()): string {
+  const rand = Math.random().toString(36).slice(2, 8).padEnd(6, '0');
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${rand}`;
+}
+
+/** 새 노트 내용: id·작성일(+추가 속성) 뒤에 본문 */
+export function newNoteContent(body: string, d: Date, props: Record<string, PropValue> = {}): string {
+  return updateFrontmatter(`---\nid: ${newId(d)}\ncreated: ${localIso(d)}\n---\n\n${body}`, props);
 }

@@ -1,31 +1,65 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { GitHubSettings, Note, SyncBase } from './types';
+import type { GitHubSettings, Note, SyncBase, TrashItem } from './types';
 import { IndexedDBStorage } from './storage/IndexedDBStorage';
 import { SyncEngine } from './sync/SyncEngine';
 import { GitHubRemote } from './sync/GitHubRemote';
+import { attachmentPath, syncExtras, type KbState } from './sync/extras';
 import { Editor, type EditorHandle, type LinkOption } from './components/Editor';
 import { Preview } from './components/Preview';
 import { Settings } from './components/Settings';
 import { Icon } from './components/Icon';
-import { resolveLink } from './lib/links';
-import { buildNoteCards, type NoteCard } from './lib/cards';
 import { GraphView } from './components/GraphView';
+import { InfoPanel, TYPE_PRESETS, type PropOptions } from './components/InfoPanel';
+import { InboxView, QuickSwitcher, TagsView, TasksView, TemplatePicker, TrashView, type TriageInput } from './components/Panels';
+import { rewriteLinks } from './lib/links';
+import { buildNoteCards, makeResolver, type AiCard, type NoteCard } from './lib/cards';
 import { folderOf, quickMemoPath, stemOf, titleOf, toNotePath, uniquePath } from './lib/paths';
-import { displayDate, splitFrontmatter, withCreated } from './lib/frontmatter';
+import { displayDate, newNoteContent, splitFrontmatter, updateFrontmatter, type PropValue } from './lib/frontmatter';
 import { previewLine, searchNotes } from './lib/search';
 import { exportZip } from './lib/exportZip';
 import { planZipImport } from './lib/importZip';
+import { findMentions, linkMentions, type MentionTerm } from './lib/mentions';
+import { extractTasks, toggleTaskLine } from './lib/tasks';
+import { extractHeadings } from './lib/outline';
+import { renameTag } from './lib/tags';
+import { isImagePath, type RenderContext } from './lib/markdown';
+import {
+  DAILY_TEMPLATE,
+  contentFromTemplate,
+  dailyDate,
+  dailyPath,
+  listTemplates,
+  mergeTemplateProps,
+  shiftDays,
+  ymd,
+  type Template,
+} from './lib/templates';
 
 const storage = new IndexedDBStorage();
 const SAVE_DELAY = 500;
 const SYNC_AFTER_EDIT = 5000;
+const TRASH_DAYS = 30;
 
-type View = 'list' | 'note' | 'graph' | 'settings';
+type View = 'list' | 'note' | 'graph' | 'settings' | 'inbox' | 'tasks' | 'tags' | 'trash';
 type SyncState = 'idle' | 'syncing' | 'done' | 'error' | 'offline';
+type SortMode = 'updated' | 'created' | 'title';
 interface NavState {
   view: View;
   path?: string;
+  /** 열 때 이 줄로 (할 일, 목차) */
+  line?: number;
+  /** 열 때 이 제목으로 (보기 화면) */
+  heading?: string;
 }
+interface SavedSearch {
+  name: string;
+  query: string;
+}
+
+const MIME: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+  avif: 'image/avif', bmp: 'image/bmp', svg: 'image/svg+xml',
+};
 
 function formatTime(ts: number) {
   const d = new Date(ts);
@@ -35,6 +69,16 @@ function formatTime(ts: number) {
   }
   return d.toLocaleDateString('ko-KR', { month: 'short', day: 'numeric' });
 }
+
+const loadPref = <T,>(key: string, fallback: T): T => {
+  try {
+    const v = localStorage.getItem('md-notes:' + key);
+    return v ? (JSON.parse(v) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+const savePref = (key: string, v: unknown) => localStorage.setItem('md-notes:' + key, JSON.stringify(v));
 
 export default function App() {
   const [allNotes, setAllNotes] = useState<Note[]>([]);
@@ -48,16 +92,28 @@ export default function App() {
   const [justCreated, setJustCreated] = useState<string | null>(null);
   /** 열자마자 본문에 커서를 둘 노트 (빠른 메모) */
   const [focusBody, setFocusBody] = useState<string | null>(null);
-  /** 노트 아래 카드 패널 펼침 */
+  /** 노트 아래 정보 패널 펼침 */
   const [infoOpen, setInfoOpen] = useState(false);
   /** 아무것도 쓰지 않고 나가면 지울 빠른 메모 */
   const quickMemos = useRef(new Set<string>());
   const [toast, setToast] = useState<string | null>(null);
+  const [trash, setTrash] = useState<TrashItem[]>([]);
+  const [kb, setKb] = useState<KbState | null>(null);
+  const [saved, setSaved] = useState<SavedSearch[]>([]);
+  const [sort, setSort] = useState<SortMode>(() => loadPref('sort', 'updated'));
+  const [folder, setFolder] = useState<string>(() => loadPref('folder', ''));
+  const [switcher, setSwitcher] = useState(false);
+  const [picker, setPicker] = useState<'new' | 'insert' | null>(null);
 
   const pending = useRef(new Map<string, { note: Note; timer: number }>());
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const editorRef = useRef<EditorHandle>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const attachmentUrls = useRef(new Map<string, string>());
+
+  useEffect(() => savePref('sort', sort), [sort]);
+  useEffect(() => savePref('folder', folder), [folder]);
 
   // ---------- 저장소 ----------
   const reload = useCallback(async () => {
@@ -107,14 +163,19 @@ export default function App() {
     setSync((s) => ({ ...s, state: 'syncing' }));
     try {
       await flushAll();
-      const engine = new SyncEngine(storage, new GitHubRemote(cfg), {
+      const remote = new GitHubRemote(cfg);
+      const engine = new SyncEngine(storage, remote, {
         shouldSkip: (p) => pending.current.has(p),
       });
       const r = await engine.sync();
+      // 첨부 올리기, AI 카드(kb/notes.jsonl) 받기
+      const x = await syncExtras(storage, remote);
+      if (x.kbChanged) setKb((await storage.getSetting<KbState>('kb')) ?? null);
       await reload();
       if (r.conflicts.length) showToast(`충돌 사본 ${r.conflicts.length}개를 만들었습니다`);
-      if (r.errors.length) {
-        setSync({ state: 'error', message: r.errors.map((e) => `${e.path}: ${e.message}`).join('\n'), at: Date.now() });
+      const errors = [...r.errors, ...x.errors];
+      if (errors.length) {
+        setSync({ state: 'error', message: errors.map((e) => `${e.path}: ${e.message}`).join('\n'), at: Date.now() });
       } else {
         setSync({ state: 'done', at: Date.now() });
       }
@@ -131,6 +192,7 @@ export default function App() {
 
   const scheduleSync = useCallback(
     (ms: number) => {
+      if (!settingsRef.current) return;
       clearTimeout(syncTimer.current);
       syncTimer.current = window.setTimeout(() => void runSync(), ms);
     },
@@ -141,6 +203,13 @@ export default function App() {
   useEffect(() => {
     void (async () => {
       setSettings((await storage.getSetting<GitHubSettings>('github')) ?? null);
+      setKb((await storage.getSetting<KbState>('kb')) ?? null);
+      setSaved((await storage.getSetting<SavedSearch[]>('savedSearches')) ?? []);
+      // 30일 지난 휴지통 비우기
+      const limit = Date.now() - TRASH_DAYS * 86400000;
+      const t = ((await storage.getSetting<TrashItem[]>('trash')) ?? []).filter((x) => x.deletedAt > limit);
+      await storage.setSetting('trash', t);
+      setTrash(t);
       await reload();
       setLoaded(true);
       void navigator.storage?.persist?.();
@@ -181,8 +250,9 @@ export default function App() {
     () => allNotes.filter((n) => !n.deleted).sort((a, b) => b.updatedAt - a.updatedAt),
     [allNotes],
   );
+  const notesByPath = useMemo(() => new Map(notes.map((n) => [n.path, n])), [notes]);
   const paths = useMemo(() => notes.map((n) => n.path), [notes]);
-  const current = nav.view === 'note' && nav.path ? notes.find((n) => n.path === nav.path) : undefined;
+  const current = nav.view === 'note' && nav.path ? notesByPath.get(nav.path) : undefined;
 
   const unsynced = useMemo(
     () =>
@@ -193,24 +263,117 @@ export default function App() {
     [allNotes, bases],
   );
 
-  const cards = useMemo(() => buildNoteCards(notes), [notes]);
-  const card = current ? cards.get(current.path) : undefined;
-  const results = useMemo(
-    () => (query.trim() ? searchNotes(notes, query, (n) => cards.get(n.path)?.tags ?? []) : null),
-    [notes, query, cards],
+  const aiMap = useMemo(() => (kb ? new Map<string, AiCard>(kb.cards.map((c) => [c.path, c])) : undefined), [kb]);
+  const isFresh = useCallback(
+    (path: string, sha?: string) => {
+      const b = bases.get(path);
+      return !!b && b.sha === sha && notesByPath.get(path)?.content === b.content;
+    },
+    [bases, notesByPath],
   );
-  const linkExists = useCallback((t: string) => !!resolveLink(t, paths), [paths]);
+  const cards = useMemo(() => buildNoteCards(notes, aiMap, isFresh), [notes, aiMap, isFresh]);
+  const card = current ? cards.get(current.path) : undefined;
+  const aliasMap = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const c of cards.values()) if (c.aliases.length) m.set(c.path, c.aliases);
+    return m;
+  }, [cards]);
+  const resolve = useMemo(() => makeResolver(paths, aliasMap), [paths, aliasMap]);
+
+  const folders = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of paths) {
+      let f = folderOf(p);
+      while (f) {
+        s.add(f);
+        f = folderOf(f);
+      }
+    }
+    return [...s].sort();
+  }, [paths]);
+
+  const propOptions = useMemo<PropOptions>(() => {
+    const types = new Set(TYPE_PRESETS);
+    const projects = new Set<string>();
+    const people = new Set<string>();
+    for (const c of cards.values()) {
+      if (c.type) types.add(c.type);
+      if (c.project) projects.add(c.project);
+      c.people.forEach((x) => people.add(x));
+    }
+    return { types: [...types], projects: [...projects].sort(), people: [...people].sort() };
+  }, [cards]);
+
+  const inFolder = useCallback((p: string) => !folder || p.startsWith(folder + '/'), [folder]);
+
+  const sortedNotes = useMemo(() => {
+    const list = notes.filter((n) => inFolder(n.path));
+    const key = (n: Note) => {
+      const c = cards.get(n.path);
+      if (sort === 'title') return titleOf(n.path);
+      if (sort === 'created') return c?.created ?? new Date(n.updatedAt).toISOString();
+      return n.updatedAt;
+    };
+    list.sort((a, b) => {
+      const pa = cards.get(a.path)?.pinned ? 1 : 0;
+      const pb = cards.get(b.path)?.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      const ka = key(a);
+      const kb2 = key(b);
+      if (sort === 'title') return String(ka).localeCompare(String(kb2), 'ko');
+      return ka < kb2 ? 1 : ka > kb2 ? -1 : 0;
+    });
+    return list;
+  }, [notes, cards, sort, inFolder]);
+
+  const results = useMemo(
+    () => (query.trim() ? searchNotes(notes, query, cards).filter((h) => inFolder(h.note.path)) : null),
+    [notes, query, cards, inFolder],
+  );
+
+  const inboxCount = useMemo(() => paths.filter((p) => p.startsWith('inbox/')).length, [paths]);
+  const openTasks = useMemo(() => [...cards.values()].reduce((n, c) => n + c.tasks.open, 0), [cards]);
 
   const linkOptions = useCallback((): LinkOption[] => {
     const count = new Map<string, number>();
     for (const p of paths) count.set(titleOf(p), (count.get(titleOf(p)) ?? 0) + 1);
-    return paths
+    const opts: LinkOption[] = paths
       .filter((p) => p !== current?.path)
       .map((p) => ({
         label: (count.get(titleOf(p)) ?? 0) > 1 ? stemOf(p) : titleOf(p),
         detail: folderOf(p) || undefined,
       }));
-  }, [paths, current?.path]);
+    for (const [p, list] of aliasMap) {
+      if (p === current?.path) continue;
+      for (const a of list) opts.push({ label: a, detail: `→ ${titleOf(p)}` });
+    }
+    return opts;
+  }, [paths, aliasMap, current?.path]);
+
+  // 링크 안 된 언급 (정보 패널을 열었을 때만 계산)
+  const mentionTerms = useMemo<MentionTerm[]>(
+    () =>
+      [...cards.values()].flatMap((c) => [
+        { term: c.title, target: c.path, title: c.title },
+        ...c.aliases.map((a) => ({ term: a, target: c.path, title: c.title })),
+      ]),
+    [cards],
+  );
+  const mentionsOut = useMemo(
+    () =>
+      infoOpen && current
+        ? findMentions(current.content, mentionTerms.filter((t) => t.target !== current.path))
+        : [],
+    [infoOpen, current, mentionTerms],
+  );
+  const mentionsIn = useMemo(() => {
+    if (!infoOpen || !card) return [];
+    const terms = mentionTerms.filter((t) => t.target === card.path);
+    return notes
+      .filter((n) => n.path !== card.path)
+      .map((n) => ({ path: n.path, count: findMentions(n.content, terms).length }))
+      .filter((x) => x.count > 0);
+  }, [infoOpen, card, notes, mentionTerms]);
 
   // 열려 있던 노트가 다른 기기에서 삭제되면 목록으로
   useEffect(() => {
@@ -220,7 +383,7 @@ export default function App() {
     }
   }, [loaded, nav, current]);
 
-  // ---------- 동작 ----------
+  // ---------- 이동 ----------
   const go = useCallback((next: NavState) => {
     history.pushState(next, '');
     setNav(next);
@@ -232,15 +395,29 @@ export default function App() {
   }, []);
 
   const openNote = useCallback(
-    async (path: string, opts?: { replace?: boolean }) => {
+    async (path: string, opts?: { replace?: boolean; line?: number; heading?: string }) => {
       await flushAll();
-      const next = { view: 'note' as const, path };
+      const next: NavState = { view: 'note', path, line: opts?.line, heading: opts?.heading };
+      if (opts?.heading) setMode('preview');
       if (opts?.replace) {
         history.replaceState(next, '');
         setNav(next);
       } else go(next);
     },
     [flushAll, go],
+  );
+
+  // 할 일·목차에서 열면 그 줄로
+  useEffect(() => {
+    if (nav.view !== 'note' || nav.line === undefined || mode !== 'edit') return;
+    const t = setTimeout(() => editorRef.current?.gotoLine(nav.line!), 60);
+    return () => clearTimeout(t);
+  }, [nav, mode]);
+
+  // ---------- 노트 내용 ----------
+  const contentOf = useCallback(
+    (path: string) => pending.current.get(path)?.note.content ?? notesByPath.get(path)?.content ?? '',
+    [notesByPath],
   );
 
   const updateContent = useCallback(
@@ -251,40 +428,70 @@ export default function App() {
       if (old) clearTimeout(old.timer);
       const timer = window.setTimeout(() => void flushOne(path), SAVE_DELAY);
       pending.current.set(path, { note, timer });
-      if (settingsRef.current) scheduleSync(SYNC_AFTER_EDIT);
+      scheduleSync(SYNC_AFTER_EDIT);
     },
     [flushOne, scheduleSync],
   );
 
+  const updateProps = useCallback(
+    (path: string, updates: Record<string, PropValue>) => updateContent(path, updateFrontmatter(contentOf(path), updates)),
+    [contentOf, updateContent],
+  );
+
   const createNote = useCallback(
-    async (desired?: string, initial = '') => {
+    async (desired?: string, body = '', fullContent?: string) => {
       const base = (desired && toNotePath(desired)) || '제목 없음.md';
       // 삭제 표시만 남은 경로는 새 노트로 덮어써도 된다 (다음 동기화 때 수정으로 처리됨)
-      const path = uniquePath(base, (p) => notes.some((n) => n.path === p));
+      const path = uniquePath(base, (p) => notesByPath.has(p));
       const now = new Date();
-      const note: Note = { path, content: withCreated(initial, now), updatedAt: now.getTime() };
-      await storage.putNote(note);
+      await storage.putNote({ path, content: fullContent ?? newNoteContent(body, now), updatedAt: now.getTime() });
       await reload();
       setMode('edit');
       setJustCreated(desired ? null : path);
+      if (desired) setFocusBody(path);
       await openNote(path);
+      scheduleSync(SYNC_AFTER_EDIT);
       return path;
     },
-    [notes, reload, openNote],
+    [notesByPath, reload, openNote, scheduleSync],
   );
 
   /** 제목을 묻지 않고 inbox/날짜 시각.md 를 만들어 바로 쓰기 시작한다 */
-  const quickMemo = useCallback(async () => {
-    const now = new Date();
-    const path = quickMemoPath(now, (p) => notes.some((n) => n.path === p));
-    await storage.putNote({ path, content: withCreated('', now), updatedAt: now.getTime() });
-    quickMemos.current.add(path);
-    await reload();
-    setMode('edit');
-    setJustCreated(null);
-    setFocusBody(path);
-    await openNote(path);
-  }, [notes, reload, openNote]);
+  const quickMemo = useCallback(
+    async (body = '') => {
+      const now = new Date();
+      const path = quickMemoPath(now, (p) => notesByPath.has(p));
+      await storage.putNote({ path, content: newNoteContent(body, now), updatedAt: now.getTime() });
+      quickMemos.current.add(path);
+      await reload();
+      setMode('edit');
+      setJustCreated(null);
+      setFocusBody(path);
+      await openNote(path);
+      if (body) scheduleSync(SYNC_AFTER_EDIT);
+    },
+    [notesByPath, reload, openNote, scheduleSync],
+  );
+
+  const templates = useMemo(() => listTemplates(notes), [notes]);
+
+  /** 데일리 노트 열기 (없으면 데일리 템플릿으로 만들기) */
+  const openDaily = useCallback(
+    async (day: Date, replace = false) => {
+      const path = dailyPath(day);
+      if (!notesByPath.has(path)) {
+        const now = new Date();
+        const tpl = templates.find((t) => t.name === DAILY_TEMPLATE)!;
+        const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), now.getHours(), now.getMinutes());
+        await storage.putNote({ path, content: contentFromTemplate(tpl, ymd(day), at, now), updatedAt: now.getTime() });
+        await reload();
+        scheduleSync(SYNC_AFTER_EDIT);
+      }
+      setMode('edit');
+      await openNote(path, { replace });
+    },
+    [notesByPath, templates, reload, openNote, scheduleSync],
+  );
 
   // 빠른 메모를 열었다가 아무것도 쓰지 않고 나가면 빈 메모를 남기지 않는다
   const openPath = nav.view === 'note' ? nav.path : undefined;
@@ -303,74 +510,262 @@ export default function App() {
     }
   }, [openPath, flushOne, bases, reload]);
 
-  // 앱 아이콘 바로가기(./?memo=1)로 열면 빠른 메모부터
-  const memoFromUrl = useRef(new URLSearchParams(location.search).has('memo'));
+  // 앱 아이콘 바로가기(./?memo=1, ./?daily=1), 다른 앱에서 공유(./?title=…&text=…&url=…)
+  const launch = useRef(new URLSearchParams(location.search));
   useEffect(() => {
-    if (!loaded || !memoFromUrl.current) return;
-    memoFromUrl.current = false;
+    if (!loaded) return;
+    const q = launch.current;
+    const isShare = q.has('text') || q.has('url') || q.has('title');
+    if (!q.has('memo') && !q.has('daily') && !isShare) return;
+    launch.current = new URLSearchParams();
     history.replaceState(history.state, '', location.pathname);
-    void quickMemo();
-  }, [loaded, quickMemo]);
+    if (q.has('daily')) return void openDaily(new Date());
+    const shared = [q.get('title'), q.get('text'), q.get('url')]
+      .map((v) => v?.trim())
+      .filter((v, i, a) => v && a.indexOf(v) === i)
+      .join('\n\n');
+    void quickMemo(shared);
+  }, [loaded, quickMemo, openDaily]);
 
-  const deleteNote = useCallback(
-    async (note: Note) => {
-      if (!confirm(`"${titleOf(note.path)}" 노트를 삭제할까요?`)) return;
-      const p = pending.current.get(note.path);
-      if (p) {
-        clearTimeout(p.timer);
-        pending.current.delete(note.path);
+  /** 노트를 옮기거나 이름을 바꾸고, 이 노트를 가리키는 링크를 고친다 */
+  const relocate = useCallback(
+    async (oldPath: string, desired: string, transform?: (c: string) => string) => {
+      await flushAll();
+      const latest = await storage.getNote(oldPath);
+      if (!latest) return null;
+      const now = Date.now();
+      const content = transform ? transform(latest.content) : latest.content;
+      if (desired === oldPath) {
+        await storage.putNote({ ...latest, content, updatedAt: now });
+        await reload();
+        scheduleSync(1000);
+        return { path: oldPath, fixed: 0 };
       }
-      if (bases.has(note.path)) await storage.putNote({ ...note, deleted: true, updatedAt: Date.now() });
-      else await storage.removeNote(note.path);
+      const next = uniquePath(desired, (p) => p !== oldPath && notesByPath.has(p));
+      await storage.putNote({ path: next, content, updatedAt: now });
+      if (bases.has(oldPath)) await storage.putNote({ ...latest, deleted: true, updatedAt: now });
+      else await storage.removeNote(oldPath);
+      const unique = !paths.some((p) => p !== oldPath && titleOf(p).toLowerCase() === titleOf(next).toLowerCase());
+      let fixed = 0;
+      for (const bp of cards.get(oldPath)?.backlinks ?? []) {
+        if (bp === oldPath) continue;
+        const n = await storage.getNote(bp);
+        if (!n) continue;
+        const out = rewriteLinks(n.content, oldPath, next, resolve, unique);
+        if (out !== n.content) {
+          await storage.putNote({ ...n, content: out, updatedAt: now });
+          fixed++;
+        }
+      }
       await reload();
-      back();
-      if (settingsRef.current) scheduleSync(1000);
+      scheduleSync(1000);
+      return { path: next, fixed };
     },
-    [bases, reload, back, scheduleSync],
+    [flushAll, reload, scheduleSync, notesByPath, bases, paths, cards, resolve],
   );
 
   const renameNote = useCallback(
     async (note: Note, input: string) => {
       const next = toNotePath(input);
       if (!next || next === note.path) return false;
-      if (notes.some((n) => n.path === next)) {
+      if (notesByPath.has(next)) {
         showToast('같은 이름의 노트가 이미 있습니다');
         return false;
       }
-      await flushOne(note.path);
-      const latest = (await storage.getNote(note.path)) ?? note;
-      await storage.putNote({ path: next, content: latest.content, updatedAt: Date.now() });
-      if (bases.has(note.path)) await storage.putNote({ ...latest, deleted: true, updatedAt: Date.now() });
-      else await storage.removeNote(note.path);
-      await reload();
-      history.replaceState({ view: 'note', path: next }, '');
-      setNav({ view: 'note', path: next });
-      if (settingsRef.current) scheduleSync(1000);
+      const r = await relocate(note.path, next);
+      if (!r) return false;
+      history.replaceState({ view: 'note', path: r.path }, '');
+      setNav({ view: 'note', path: r.path });
+      if (r.fixed) showToast(`다른 노트 ${r.fixed}개의 링크를 새 이름으로 고쳤습니다`);
       return true;
     },
-    [notes, bases, flushOne, reload, showToast, scheduleSync],
+    [notesByPath, relocate, showToast],
   );
 
+  const triage = useCallback(
+    async (path: string, input: TriageInput) => {
+      const name = toNotePath(input.folder ? `${input.folder}/${input.title}` : input.title);
+      if (!name) {
+        showToast('쓸 수 없는 제목입니다');
+        return;
+      }
+      const r = await relocate(path, name, (c) => {
+        const { meta } = splitFrontmatter(c);
+        const tags = [...new Set([...(meta.tags ? meta.tags.replace(/^\[|\]$/g, '').split(',').map((t) => t.trim()).filter(Boolean) : []), ...input.tags])];
+        return updateFrontmatter(c, { type: input.type || null, tags });
+      });
+      if (r) showToast(`"${stemOf(r.path)}"(으)로 정리했습니다${r.fixed ? ` · 링크 ${r.fixed}곳 수정` : ''}`);
+    },
+    [relocate, showToast],
+  );
+
+  const deleteNote = useCallback(
+    async (path: string, ask = true) => {
+      if (ask && !confirm(`"${titleOf(path)}" 노트를 휴지통으로 옮길까요?`)) return;
+      await flushOne(path);
+      const note = await storage.getNote(path);
+      if (!note) return;
+      const item: TrashItem = { path, content: note.content, deletedAt: Date.now() };
+      const nextTrash = [item, ...trash].slice(0, 300);
+      await storage.setSetting('trash', nextTrash);
+      setTrash(nextTrash);
+      if (bases.has(path)) await storage.putNote({ ...note, deleted: true, updatedAt: Date.now() });
+      else await storage.removeNote(path);
+      await reload();
+      if (nav.view === 'note' && nav.path === path) back();
+      scheduleSync(1000);
+    },
+    [flushOne, trash, bases, reload, nav, back, scheduleSync],
+  );
+
+  const restoreTrash = useCallback(
+    async (item: TrashItem) => {
+      const path = uniquePath(item.path, (p) => notesByPath.has(p));
+      await storage.putNote({ path, content: item.content, updatedAt: Date.now() });
+      const nextTrash = trash.filter((t) => t !== item);
+      await storage.setSetting('trash', nextTrash);
+      setTrash(nextTrash);
+      await reload();
+      scheduleSync(1000);
+      showToast(`"${stemOf(path)}"을(를) 되살렸습니다`);
+    },
+    [notesByPath, trash, reload, scheduleSync, showToast],
+  );
+
+  const setTrashList = useCallback(async (list: TrashItem[]) => {
+    await storage.setSetting('trash', list);
+    setTrash(list);
+  }, []);
+
   const followLink = useCallback(
-    async (target: string) => {
-      const found = resolveLink(target, paths);
+    async (target: string, heading?: string) => {
+      const found = resolve(target);
       if (found) {
-        await openNote(found);
+        await openNote(found, { heading });
       } else {
         const path = toNotePath(target);
         if (!path) return;
         await createNote(target, `# ${titleOf(path)}\n\n`);
       }
     },
-    [paths, openNote, createNote],
+    [resolve, openNote, createNote],
   );
 
+  const toggleTask = useCallback(
+    (path: string, line: number) => updateContent(path, toggleTaskLine(contentOf(path), line)),
+    [contentOf, updateContent],
+  );
+
+  const renameTagAll = useCallback(
+    async (from: string, to: string) => {
+      await flushAll();
+      let n = 0;
+      const now = Date.now();
+      for (const note of await storage.listNotes()) {
+        const out = renameTag(note.content, from, to);
+        if (out !== note.content) {
+          await storage.putNote({ ...note, content: out, updatedAt: now });
+          n++;
+        }
+      }
+      await reload();
+      scheduleSync(1000);
+      showToast(`노트 ${n}개에서 #${from} → #${to}`);
+      return n;
+    },
+    [flushAll, reload, scheduleSync, showToast],
+  );
+
+  // ---------- 첨부 ----------
+  const loadAttachment = useCallback(async (path: string) => {
+    const cached = attachmentUrls.current.get(path);
+    if (cached) return cached;
+    let file = await storage.getFile(path);
+    const cfg = settingsRef.current;
+    if (!file && cfg && navigator.onLine) {
+      try {
+        const buf = await new GitHubRemote(cfg).readRaw(path);
+        const ext = path.split('.').pop()!.toLowerCase();
+        file = { path, data: new Blob([buf], { type: MIME[ext] ?? 'application/octet-stream' }), uploaded: true };
+        await storage.putFile(file);
+      } catch {
+        return undefined;
+      }
+    }
+    if (!file) return undefined;
+    const url = URL.createObjectURL(file.data);
+    attachmentUrls.current.set(path, url);
+    return url;
+  }, []);
+
+  const addFiles = useCallback(
+    async (files: File[]) => {
+      const links: string[] = [];
+      for (const f of files) {
+        if (f.size > 20 * 1024 * 1024) {
+          showToast(`${f.name}: 20MB보다 큰 파일은 넣을 수 없습니다`);
+          continue;
+        }
+        const path = attachmentPath(f);
+        if (!isImagePath(path)) continue;
+        await storage.putFile({ path, data: f, uploaded: false });
+        links.push(`![[${path}]]`);
+      }
+      if (links.length) {
+        editorRef.current?.insert(links.join('\n') + '\n');
+        scheduleSync(SYNC_AFTER_EDIT);
+      }
+    },
+    [showToast, scheduleSync],
+  );
+
+  // ---------- 템플릿, 쪼개기 ----------
+  const pickTemplate = useCallback(
+    async (tpl: Template | null) => {
+      const kind = picker;
+      setPicker(null);
+      const now = new Date();
+      if (kind === 'new') {
+        if (!tpl) return void createNote();
+        const title = prompt('새 노트 제목', `${tpl.name} ${ymd(now)}`)?.trim();
+        if (!title) return;
+        await createNote(title, '', contentFromTemplate(tpl, title, now));
+      } else if (kind === 'insert' && current && tpl) {
+        const r = mergeTemplateProps(contentOf(current.path), tpl, titleOf(current.path), now);
+        if (r.content !== contentOf(current.path)) updateContent(current.path, r.content);
+        // 속성 변경이 편집기에 반영된 뒤 본문을 넣는다
+        setTimeout(() => editorRef.current?.insert(r.body), 50);
+      }
+    },
+    [picker, current, createNote, contentOf, updateContent],
+  );
+
+  const splitSelection = useCallback(async () => {
+    const text = editorRef.current?.selection() ?? '';
+    if (!text.trim() || !current) {
+      showToast('새 노트로 뺄 부분을 먼저 선택하세요');
+      return;
+    }
+    const title = prompt('새 노트 제목', previewLine(text).replace(/[\\:*?"<>|#^[\]/]/g, ' ').trim().slice(0, 40))?.trim();
+    const path = title && toNotePath(title);
+    if (!path) return;
+    const target = uniquePath(path, (p) => notesByPath.has(p));
+    await storage.putNote({ path: target, content: newNoteContent(text, new Date()), updatedAt: Date.now() });
+    editorRef.current?.replaceSelection(`[[${stemOf(target)}]]`);
+    await reload();
+    scheduleSync(SYNC_AFTER_EDIT);
+    showToast(`"${stemOf(target)}" 노트로 뺐습니다`);
+  }, [current, notesByPath, reload, scheduleSync, showToast]);
+
+  // ---------- 설정, 백업 ----------
   const saveSettings = useCallback(
     async (s: GitHubSettings | null) => {
       const prev = settingsRef.current;
       if (!s || !prev || prev.owner !== s.owner || prev.repo !== s.repo || prev.branch !== s.branch) {
         // 다른 저장소로 바꾸면 이전 동기화 기록을 버리고 내용 비교로 다시 맞춘다
         await storage.clearBases();
+        await storage.setSetting('kb', null);
+        setKb(null);
       }
       await storage.setSetting('github', s);
       setSettings(s);
@@ -389,7 +784,7 @@ export default function App() {
       // 삭제 표시만 남은 경로에 들어가는 노트는 다음 동기화 때 수정으로 처리된다
       for (const n of plan.notes) await storage.putNote({ ...n, updatedAt: now });
       await reload();
-      if (plan.notes.length && settingsRef.current) scheduleSync(1000);
+      if (plan.notes.length) scheduleSync(1000);
 
       const parts = [`노트 ${plan.notes.length}개를 불러왔습니다`];
       if (plan.renamed) parts.push(`이름이 겹쳐 "(가져옴)"을 붙인 노트 ${plan.renamed}개`);
@@ -400,7 +795,63 @@ export default function App() {
     [flushAll, reload, scheduleSync],
   );
 
+  const saveSearch = useCallback(async () => {
+    const q = query.trim();
+    if (!q) return;
+    const name = prompt('저장할 검색 이름', q)?.trim();
+    if (!name) return;
+    const next = [...saved.filter((s) => s.name !== name), { name, query: q }];
+    await storage.setSetting('savedSearches', next);
+    setSaved(next);
+  }, [query, saved]);
+
+  const removeSearch = useCallback(
+    async (name: string) => {
+      const next = saved.filter((s) => s.name !== name);
+      await storage.setSetting('savedSearches', next);
+      setSaved(next);
+    },
+    [saved],
+  );
+
+  // ---------- 단축키 ----------
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.shiftKey && (e.key === 'k' || e.key === 'o')) {
+        e.preventDefault();
+        setSwitcher(true);
+      } else if (e.altKey && !mod) {
+        const k = e.key.toLowerCase();
+        if (k === 'n' || e.code === 'KeyN') {
+          e.preventDefault();
+          setPicker('new');
+        } else if (k === 'm' || e.code === 'KeyM') {
+          e.preventDefault();
+          void quickMemo();
+        } else if (k === 'd' || e.code === 'KeyD') {
+          e.preventDefault();
+          void openDaily(new Date());
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [quickMemo, openDaily]);
+
   // ---------- 표시 ----------
+  const previewContext = useMemo<RenderContext>(
+    () => ({
+      exists: (t) => !!resolve(t),
+      embed: (t) => {
+        const p = resolve(t);
+        const n = p ? notesByPath.get(p) : undefined;
+        return n ? { title: titleOf(n.path), content: n.content } : undefined;
+      },
+    }),
+    [resolve, notesByPath],
+  );
+
   const status = (() => {
     if (!settings) return { label: '로컬 전용', cls: 'local', title: '설정에서 GitHub 동기화를 켜세요' };
     if (sync.state === 'syncing') return { label: '동기화 중', cls: 'syncing', title: '' };
@@ -428,11 +879,16 @@ export default function App() {
     </button>
   );
 
+  const listItems = results ?? sortedNotes.map((note) => ({ note, snippet: cards.get(note.path)?.summary ?? previewLine(note.content), terms: [] as string[] }));
+
   const list = (
     <div className="panel list-panel">
       <header className="bar">
         <h1 className="bar-title brand">MD 노트</h1>
         {statusPill}
+        <button className="icon-btn" onClick={() => setSwitcher(true)} aria-label="빠른 열기" title="빠른 열기 (Ctrl+K)">
+          <Icon name="search" />
+        </button>
         <button className="icon-btn" onClick={() => go({ view: 'graph' })} aria-label="그래프" title="그래프">
           <Icon name="graph" />
         </button>
@@ -445,30 +901,70 @@ export default function App() {
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="전체 노트 검색"
+          placeholder='검색 · #태그 type:회의록 "문구" -제외'
           enterKeyHint="search"
         />
+        {query.trim() && (
+          <button className="icon-btn text" onClick={() => void saveSearch()} title="이 검색 저장">
+            저장
+          </button>
+        )}
+      </div>
+      <div className="nav-chips">
+        <button className="chip" onClick={() => void openDaily(new Date())}>오늘</button>
+        <button className="chip" onClick={() => go({ view: 'inbox' })}>인박스 {inboxCount || ''}</button>
+        <button className="chip" onClick={() => go({ view: 'tasks' })}>할 일 {openTasks || ''}</button>
+        <button className="chip" onClick={() => go({ view: 'tags' })}>태그</button>
+        <button className="chip" onClick={() => go({ view: 'trash' })}>휴지통 {trash.length || ''}</button>
+        {saved.map((s) => (
+          <span key={s.name} className={`chip saved ${query === s.query ? 'on' : ''}`}>
+            <button onClick={() => setQuery(query === s.query ? '' : s.query)} title={s.query}>★ {s.name}</button>
+            <button className="x" onClick={() => confirm(`저장한 검색 "${s.name}"을 지울까요?`) && void removeSearch(s.name)} aria-label="지우기">×</button>
+          </span>
+        ))}
+      </div>
+      <div className="list-filters">
+        <select value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="폴더">
+          <option value="">모든 폴더</option>
+          {folders.map((f) => (
+            <option key={f} value={f}>{f}</option>
+          ))}
+        </select>
+        <select value={sort} onChange={(e) => setSort(e.target.value as SortMode)} aria-label="정렬">
+          <option value="updated">수정순</option>
+          <option value="created">작성순</option>
+          <option value="title">이름순</option>
+        </select>
       </div>
       <ul className="note-list">
-        {(results ?? notes.map((note) => ({ note, snippet: previewLine(note.content) }))).map(({ note, snippet }) => (
-          <li key={note.path}>
-            <button
-              className={`note-item ${current?.path === note.path ? 'active' : ''}`}
-              onClick={() => {
-                setMode('edit');
-                void openNote(note.path, { replace: nav.view === 'note' && window.innerWidth >= 900 });
-              }}
-            >
-              <div className="note-title">
-                <span>{titleOf(note.path)}</span>
-                <time>{formatTime(note.updatedAt)}</time>
-              </div>
-              {folderOf(note.path) && <div className="note-folder">{folderOf(note.path)}</div>}
-              <div className="note-snippet">{snippet || '내용 없음'}</div>
-              <CardLine card={cards.get(note.path)} />
-            </button>
-          </li>
-        ))}
+        {listItems.map(({ note, snippet, terms }) => {
+          const c = cards.get(note.path);
+          return (
+            <li key={note.path}>
+              <button
+                className={`note-item ${current?.path === note.path ? 'active' : ''}`}
+                onClick={() => {
+                  setMode('edit');
+                  void openNote(note.path, { replace: nav.view === 'note' && window.innerWidth >= 900 });
+                }}
+              >
+                <div className="note-title">
+                  <span>
+                    {c?.pinned && <span className="pin" aria-label="고정">📌 </span>}
+                    {titleOf(note.path)}
+                  </span>
+                  <time>{formatTime(note.updatedAt)}</time>
+                </div>
+                {folderOf(note.path) && <div className="note-folder">{folderOf(note.path)}</div>}
+                <div className="note-snippet">
+                  {c?.aiSummary && !terms.length && <span className="ai-mark">AI </span>}
+                  <Highlight text={snippet || '내용 없음'} terms={terms} />
+                </div>
+                <CardLine card={c} />
+              </button>
+            </li>
+          );
+        })}
         {loaded && !notes.length && (
           <li className="empty">
             아직 노트가 없습니다.
@@ -478,14 +974,16 @@ export default function App() {
         )}
         {results && !results.length && <li className="empty">"{query}" 검색 결과가 없습니다.</li>}
       </ul>
-      <button className="fab secondary" onClick={() => void quickMemo()} aria-label="빠른 메모" title="빠른 메모">
+      <button className="fab secondary" onClick={() => void quickMemo()} aria-label="빠른 메모" title="빠른 메모 (Alt+M)">
         <Icon name="memo" size={22} />
       </button>
-      <button className="fab" onClick={() => void createNote()} aria-label="새 노트">
+      <button className="fab" onClick={() => setPicker('new')} aria-label="새 노트" title="새 노트 (Alt+N)">
         <Icon name="plus" size={28} />
       </button>
     </div>
   );
+
+  const day = current ? dailyDate(current.path) : undefined;
 
   const noteView = current ? (
     <div className="panel note-panel">
@@ -513,7 +1011,7 @@ export default function App() {
         <button
           className={`icon-btn ${infoOpen ? 'on' : ''}`}
           onClick={() => {
-            // 키보드를 내려야 아래 카드 패널이 보인다
+            // 키보드를 내려야 아래 정보 패널이 보인다
             if (!infoOpen) (document.activeElement as HTMLElement | null)?.blur();
             setInfoOpen(!infoOpen);
           }}
@@ -523,18 +1021,41 @@ export default function App() {
         >
           <Icon name="info" size={21} />
         </button>
-        <button className="icon-btn" onClick={() => void deleteNote(current)} aria-label="삭제">
+        <button className="icon-btn" onClick={() => void deleteNote(current.path)} aria-label="삭제">
           <Icon name="trash" size={20} />
         </button>
       </header>
+      {day && (
+        <div className="day-nav">
+          <button onClick={() => void openDaily(shiftDays(day, -1), true)}>◀ 전날</button>
+          <button onClick={() => void openDaily(new Date(), true)}>오늘</button>
+          <button onClick={() => void openDaily(shiftDays(day, 1), true)}>다음 날 ▶</button>
+        </div>
+      )}
       {mode === 'edit' && (
         <div className="toolbar" onPointerDown={(e) => e.preventDefault()}>
           <button onClick={() => editorRef.current?.wrap('[[', ']]')}>[[링크]]</button>
           <button onClick={() => editorRef.current?.linePrefix('# ')}>제목</button>
           <button onClick={() => editorRef.current?.linePrefix('- ')}>목록</button>
           <button onClick={() => editorRef.current?.linePrefix('- [ ] ')}>할 일</button>
+          <button onClick={() => editorRef.current?.insert(` 📅 ${ymd(new Date())}`)}>기한</button>
           <button onClick={() => editorRef.current?.wrap('**', '**')}>굵게</button>
           <button onClick={() => editorRef.current?.wrap('`', '`')}>코드</button>
+          <button onClick={() => fileInput.current?.click()}>이미지</button>
+          <button onClick={() => setPicker('insert')}>템플릿</button>
+          <button onClick={() => void splitSelection()}>새 노트로 빼기</button>
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])];
+              e.target.value = '';
+              if (files.length) void addFiles(files);
+            }}
+          />
         </div>
       )}
       <div className="note-body">
@@ -546,66 +1067,66 @@ export default function App() {
             onChange={(v) => updateContent(current.path, v)}
             linkOptions={linkOptions}
             autoFocus={focusBody === current.path}
+            onFiles={(f) => void addFiles(f)}
           />
         ) : (
-          <Preview content={current.content} exists={linkExists} onLink={(t) => void followLink(t)} />
+          <Preview
+            content={current.content}
+            context={previewContext}
+            onLink={(t, h) => void followLink(t, h)}
+            onToggleTask={(i) => {
+              const t = extractTasks(current.content)[i];
+              if (t) toggleTask(current.path, t.line);
+            }}
+            loadAttachment={loadAttachment}
+            scrollTo={nav.heading}
+          />
         )}
       </div>
       {card && (
-        <details className="backlinks" open={infoOpen} onToggle={(e) => setInfoOpen(e.currentTarget.open)}>
-          <summary>
-            연결 {card.links.length} · 백링크 {card.backlinks.length}
-            {card.tags.length > 0 && ` · 태그 ${card.tags.length}`}
-          </summary>
-          <p className="card-facts">
-            {card.created && `작성 ${displayDate(card.created)} · `}
-            수정 {new Date(card.updatedAt).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })}
-          </p>
-          {card.tags.length > 0 && (
-            <div className="card-section">
-              <h3>태그</h3>
-              <div className="chips">
-                {card.tags.map((t) => (
-                  <button key={t} className="chip" onClick={() => { setQuery('#' + t); go({ view: 'list' }); }}>
-                    #{t}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          <div className="card-section">
-            <h3>이 노트가 링크한 노트</h3>
-            {card.links.length || card.missing.length ? (
-              <div className="chips">
-                {card.links.map((p) => (
-                  <button key={p} className="chip" onClick={() => void openNote(p)}>{stemOf(p)}</button>
-                ))}
-                {card.missing.map((t) => (
-                  <button key={t} className="chip missing" title="아직 없는 노트 (누르면 만듭니다)" onClick={() => void followLink(t)}>
-                    {t}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className="muted small">없음. 본문에 [[노트 제목]]을 쓰면 연결됩니다.</p>
-            )}
-          </div>
-          <div className="card-section">
-            <h3>백링크 (이 노트를 링크한 노트)</h3>
-            {card.backlinks.length ? (
-              <div className="chips">
-                {card.backlinks.map((p) => (
-                  <button key={p} className="chip" onClick={() => void openNote(p)}>{stemOf(p)}</button>
-                ))}
-              </div>
-            ) : (
-              <p className="muted small">없음</p>
-            )}
-          </div>
-          <button className="btn" onClick={() => go({ view: 'graph', path: card.path })}>
-            그래프에서 보기
-          </button>
-        </details>
+        <InfoPanel
+          card={card}
+          content={current.content}
+          open={infoOpen}
+          onToggle={setInfoOpen}
+          options={propOptions}
+          onProps={(u) => updateProps(current.path, u)}
+          onOpen={(p) => void openNote(p)}
+          onCreate={(t) => void followLink(t)}
+          onTag={(t) => {
+            setQuery('#' + t);
+            go({ view: 'list' });
+          }}
+          onGraph={() => go({ view: 'graph', path: card.path })}
+          onGotoLine={(line, id) => {
+            if (mode === 'edit') editorRef.current?.gotoLine(line);
+            else document.getElementById(id ?? '')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+          }}
+          mentionsOut={mentionsOut}
+          onLinkOut={() => {
+            updateContent(current.path, linkMentions(current.content, mentionsOut));
+            showToast(`${mentionsOut.length}곳을 링크로 바꿨습니다`);
+          }}
+          mentionsIn={mentionsIn}
+          onLinkIn={(p) => {
+            const terms = mentionTerms.filter((t) => t.target === card.path);
+            const c = contentOf(p);
+            updateContent(p, linkMentions(c, findMentions(c, terms)));
+          }}
+          history={
+            settings
+              ? {
+                  list: () => new GitHubRemote(settings).history(current.path),
+                  read: (sha) => new GitHubRemote(settings).readAt(current.path, sha),
+                }
+              : undefined
+          }
+          onRestore={(c) => {
+            updateContent(current.path, c);
+            showToast('이전 버전으로 되돌렸습니다');
+          }}
+          previewContext={previewContext}
+        />
       )}
     </div>
   ) : (
@@ -614,18 +1135,14 @@ export default function App() {
     </div>
   );
 
+  const openFromPanel = (p: string, line?: number) => {
+    setMode('edit');
+    void openNote(p, { line });
+  };
+
   const main =
     nav.view === 'graph' ? (
-      <GraphView
-        key={nav.path ?? ''}
-        cards={cards}
-        center={nav.path}
-        onOpen={(p) => {
-          setMode('edit');
-          void openNote(p);
-        }}
-        onBack={back}
-      />
+      <GraphView key={nav.path ?? ''} cards={cards} center={nav.path} onOpen={(p) => openFromPanel(p)} onBack={back} />
     ) : nav.view === 'settings' ? (
       <Settings
         settings={settings}
@@ -633,6 +1150,36 @@ export default function App() {
         onSave={saveSettings}
         onExport={() => exportZip(notes)}
         onImport={importZip}
+        onBack={back}
+        kbInfo={kb ? `AI 카드 ${kb.cards.length}개 (kb/notes.jsonl)` : null}
+      />
+    ) : nav.view === 'inbox' ? (
+      <InboxView
+        notes={notes}
+        folders={folders.filter((f) => f !== 'inbox' && !f.startsWith('inbox/'))}
+        onTriage={triage}
+        onOpen={(p) => openFromPanel(p)}
+        onDelete={(p) => void deleteNote(p)}
+        onBack={back}
+      />
+    ) : nav.view === 'tasks' ? (
+      <TasksView notes={notes} onToggle={toggleTask} onOpen={openFromPanel} onBack={back} />
+    ) : nav.view === 'tags' ? (
+      <TagsView
+        cards={cards}
+        onSearch={(t) => {
+          setQuery('#' + t);
+          back();
+        }}
+        onRename={renameTagAll}
+        onBack={back}
+      />
+    ) : nav.view === 'trash' ? (
+      <TrashView
+        items={trash}
+        onRestore={(it) => void restoreTrash(it)}
+        onPurge={(it) => void setTrashList(trash.filter((t) => t !== it))}
+        onEmpty={() => void setTrashList([])}
         onBack={back}
       />
     ) : (
@@ -643,6 +1190,15 @@ export default function App() {
     <div className={`app view-${nav.view}`}>
       {list}
       {main}
+      {switcher && (
+        <QuickSwitcher
+          cards={cards}
+          onOpen={(p) => openFromPanel(p)}
+          onCreate={(t) => void createNote(t)}
+          onClose={() => setSwitcher(false)}
+        />
+      )}
+      {picker && <TemplatePicker templates={templates} mode={picker} onPick={(t) => void pickTemplate(t)} onClose={() => setPicker(null)} />}
       {toast && (
         <div className="toast" onClick={() => setToast(null)}>
           {toast}
@@ -698,15 +1254,31 @@ function TitleInput({
   );
 }
 
-/** 목록에 보이는 노트 카드 한 줄: 작성일 · 링크 · 백링크 · 태그 */
+/** 검색어 강조 */
+function Highlight({ text, terms }: { text: string; terms: string[] }) {
+  if (!terms.length) return <>{text}</>;
+  const esc = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const parts = text.split(new RegExp(`(${esc})`, 'gi'));
+  return (
+    <>
+      {parts.map((p, i) => (i % 2 ? <mark key={i}>{p}</mark> : p))}
+    </>
+  );
+}
+
+/** 목록에 보이는 노트 카드 한 줄 */
 function CardLine({ card }: { card?: NoteCard }) {
   if (!card) return null;
-  // 정보가 없어도 항상 보여서, 연결이 없는 노트도 한눈에 알 수 있게 한다
+  const today = new Date().toISOString().slice(0, 10);
   const parts: string[] = [];
+  if (card.type) parts.push(card.type);
+  if (card.status) parts.push(card.status);
   if (card.created) parts.push(`작성 ${displayDate(card.created).slice(2, 10).replace(/-/g, '.')}`);
   parts.push(`링크 ${card.links.length}`, `백링크 ${card.backlinks.length}`);
+  if (card.tasks.open) parts.push(`할 일 ${card.tasks.open}`);
   return (
     <div className="note-card-line">
+      {card.due && <span className={card.due < today && card.status !== '완료' ? 'due over' : 'due'}>기한 {card.due.slice(5)} · </span>}
       {parts.join(' · ')}
       {card.tags.slice(0, 4).map((t) => (
         <span key={t} className="tag"> #{t}</span>

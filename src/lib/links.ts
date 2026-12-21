@@ -36,3 +36,36 @@ export function findBacklinks(targetPath: string, notes: Note[]): Note[] {
     (n) => n.path !== targetPath && extractLinks(n.content).some((l) => resolveLink(l, paths) === targetPath),
   );
 }
+
+const ANY_LINK_RE = /(!?)\[\[([^[\]\n]+?)\]\]/g;
+
+/**
+ * 이름이 바뀐 노트(oldPath → newPath)를 가리키는 [[링크]]와 ![[끼워 넣기]]를 새 이름으로 고친다.
+ * - 별칭으로 건 링크([[김부장]]이 aliases로 연결된 경우)는 별칭이 그대로 유효하므로 두고,
+ * - "#제목", "|보이는 글자"는 유지한다.
+ * @param resolve 바뀌기 전의 경로 목록 기준으로 링크 대상을 찾는 함수
+ * @param newTitleUnique 새 제목이 다른 노트와 겹치지 않으면 true (짧은 [[제목]]으로 쓴다)
+ */
+export function rewriteLinks(
+  content: string,
+  oldPath: string,
+  newPath: string,
+  resolve: (target: string) => string | undefined,
+  newTitleUnique: boolean,
+): string {
+  const oldStem = stemOf(oldPath).toLowerCase();
+  const oldTitle = titleOf(oldPath).toLowerCase();
+  return content.replace(ANY_LINK_RE, (whole, bang: string, inner: string) => {
+    const bar = inner.indexOf('|');
+    const targetPart = bar >= 0 ? inner.slice(0, bar) : inner;
+    const label = bar >= 0 ? inner.slice(bar) : '';
+    const hash = targetPart.indexOf('#');
+    const target = (hash >= 0 ? targetPart.slice(0, hash) : targetPart).trim();
+    const heading = hash >= 0 ? targetPart.slice(hash) : '';
+    if (!target || resolve(target) !== oldPath) return whole;
+    const t = nfc(target).replace(/\.md$/i, '').toLowerCase();
+    if (t !== oldStem && t !== oldTitle) return whole; // 별칭으로 건 링크
+    const next = target.includes('/') || !newTitleUnique ? stemOf(newPath) : titleOf(newPath);
+    return `${bang}[[${next}${heading}${label}]]`;
+  });
+}

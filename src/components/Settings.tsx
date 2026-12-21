@@ -10,12 +10,14 @@ interface Props {
   onExport: () => void;
   /** 결과 메시지를 돌려준다 */
   onImport: (file: File) => Promise<string>;
+  /** AI 카드 상태 (kb/notes.jsonl) */
+  kbInfo?: string | null;
   onBack: () => void;
 }
 
 const EMPTY: GitHubSettings = { token: '', owner: '', repo: '', branch: '' };
 
-export function Settings({ settings, noteCount, onSave, onExport, onImport, onBack }: Props) {
+export function Settings({ settings, noteCount, onSave, onExport, onImport, kbInfo, onBack }: Props) {
   const [form, setForm] = useState<GitHubSettings>(settings ?? EMPTY);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -154,6 +156,43 @@ export function Settings({ settings, noteCount, onSave, onExport, onImport, onBa
             onChange={(e) => void importFile(e)}
           />
           {importMsg && <p className={importMsg.ok ? 'ok' : 'err'}>{importMsg.text}</p>}
+        </section>
+        <section>
+          <h2>AI 정리 데이터</h2>
+          <p className="muted small">
+            노트 저장소의 <code>kb/notes.jsonl</code>(AI가 만든 노트 카드)을 동기화 때 받아 목록 요약과 태그에 씁니다.
+            앱은 읽기만 합니다.
+          </p>
+          <p className="small">{kbInfo ?? '아직 없음'}</p>
+        </section>
+        <section>
+          <h2>도움말</h2>
+          <details className="help" open>
+            <summary>검색 조건</summary>
+            <ul className="small">
+              <li><code>회의 단가</code> 두 말이 모두 있는 노트 · <code>"단가 인하"</code> 정확한 문구 · <code>-보류</code> 제외</li>
+              <li><code>#계약</code> 태그 · <code>type:회의록</code> <code>project:A</code> <code>status:진행</code> <code>people:김철수</code></li>
+              <li><code>path:inbox</code> 폴더 · <code>is:pinned</code> 고정 · <code>is:orphan</code> 연결 없음 · <code>has:task</code> 할 일 · <code>has:due</code> 기한</li>
+              <li><code>after:2026-12-01</code> <code>before:2026-12-31</code> 작성일 · <code>ㅎㅇㄹ</code> 초성으로 제목 찾기</li>
+            </ul>
+          </details>
+          <details className="help">
+            <summary>단축키 (PC)</summary>
+            <ul className="small">
+              <li><code>Ctrl+K</code> 또는 <code>Ctrl+O</code> 빠른 열기</li>
+              <li><code>Alt+N</code> 새 노트 · <code>Alt+M</code> 빠른 메모 · <code>Alt+D</code> 오늘 데일리 노트</li>
+            </ul>
+          </details>
+          <details className="help">
+            <summary>노트 쓰기</summary>
+            <ul className="small">
+              <li><code>[[노트]]</code> 링크 · <code>[[노트#제목]]</code> 제목으로 이동 · <code>![[노트]]</code> 노트 끼워 넣기</li>
+              <li><code>- [ ] 할 일 📅 2026-12-29</code> 기한 있는 할 일 · 보기 화면에서 체크 가능</li>
+              <li><code>&gt; [!note] 제목</code> 콜아웃 상자 (note, tip, warning, danger, question …)</li>
+              <li>이미지는 붙여넣거나 도구줄의 "이미지"로 넣으면 <code>attachments/</code>에 저장·동기화됩니다.</li>
+              <li><code>templates/</code> 폴더의 노트는 템플릿이 됩니다. "데일리"라는 이름이면 데일리 노트에 쓰입니다.</li>
+            </ul>
+          </details>
         </section>
         <section>
           <h2>휴대폰에 설치</h2>

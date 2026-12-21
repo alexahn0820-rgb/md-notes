@@ -2,7 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { extractLinks, findBacklinks, resolveLink } from '../src/lib/links';
 import { searchNotes } from '../src/lib/search';
 import { quickMemoPath, toNotePath } from '../src/lib/paths';
-import { displayDate, localIso, splitFrontmatter, withCreated } from '../src/lib/frontmatter';
+import { displayDate, localIso, newNoteContent, parseList, splitFrontmatter, updateFrontmatter, withCreated } from '../src/lib/frontmatter';
+import { rewriteLinks } from '../src/lib/links';
+import { makeResolver } from '../src/lib/cards';
+import { findMentions, linkMentions } from '../src/lib/mentions';
+import { extractTasks, toggleTaskLine, taskLabel } from '../src/lib/tasks';
+import { extractHeadings, headingId } from '../src/lib/outline';
+import { parseQuery, toChosung } from '../src/lib/search';
+import { contentFromTemplate, dailyDate, dailyPath, listTemplates, mergeTemplateProps, shiftDays } from '../src/lib/templates';
+import { renameTag, tagCounts } from '../src/lib/tags';
+import { renderMarkdownRaw as renderMarkdown } from '../src/lib/markdown';
+import { attachmentPath, parseJsonl, syncExtras } from '../src/sync/extras';
+import { MemoryStorage } from '../src/storage/MemoryStorage';
 import { previewLine } from '../src/lib/search';
 import { buildNoteCards, parseTags } from '../src/lib/cards';
 import { buildGraph, layoutGraph } from '../src/lib/graph';
@@ -166,9 +177,8 @@ describe('노트 카드', () => {
   });
 
   it('"#태그" 검색은 속성의 태그로도 찾는다', () => {
-    const tagsOf = (n: { path: string }) => cards.get(n.path)?.tags ?? [];
-    expect(searchNotes(notes, '#계약', tagsOf).map((h) => h.note.path).sort()).toEqual(['단가.md', '회의/1월 회의.md']);
-    expect(searchNotes(notes, '#계약').map((h) => h.note.path)).toEqual(['회의/1월 회의.md']);
+    expect(searchNotes(notes, '#계약', cards).map((h) => h.note.path).sort()).toEqual(['단가.md', '회의/1월 회의.md']);
+    expect(searchNotes(notes, '-#계약', cards).map((h) => h.note.path).sort()).toEqual(['김부장.md', '외톨이.md']);
   });
 });
 
@@ -212,5 +222,252 @@ describe('링크 그래프', () => {
     layoutGraph(nodes, edges);
     expect(nodes.every((n) => Number.isFinite(n.x))).toBe(true);
     expect(Date.now() - t).toBeLessThan(3000);
+  });
+});
+
+describe('속성 편집', () => {
+  it('값을 바꾸고, 목록을 쓰고, 빈 값은 지우며 다른 줄은 그대로 둔다', () => {
+    const src = '---\nid: x1\ncreated: 2026-12-21T09:00:00+09:00\ntags:\n  - a\n  - b\n# 메모 줄\n---\n\n본문';
+    const out = updateFrontmatter(src, { type: '회의록', tags: ['a', 'c'], id: null, people: ['김철수', '이영희'] });
+    expect(out).toBe(
+      '---\ncreated: 2026-12-21T09:00:00+09:00\ntags: [a, c]\n# 메모 줄\ntype: 회의록\npeople: [김철수, 이영희]\n---\n\n본문',
+    );
+    const { meta } = splitFrontmatter(out);
+    expect(parseList(meta.tags)).toEqual(['a', 'c']);
+    expect(parseList(meta.people)).toEqual(['김철수', '이영희']);
+  });
+
+  it('속성 영역이 없으면 만들고, 모두 지우면 영역도 없앤다', () => {
+    const made = updateFrontmatter('본문', { pinned: true });
+    expect(made).toBe('---\npinned: true\n---\n\n본문');
+    expect(updateFrontmatter(made, { pinned: null })).toBe('본문');
+  });
+
+  it('특수 문자가 있는 값은 따옴표로 감싼다', () => {
+    expect(updateFrontmatter('', { title: '가: 나', due: '2026-12-29' })).toBe('---\ntitle: "가: 나"\ndue: 2026-12-29\n---\n');
+  });
+
+  it('새 노트에 id와 작성일을 넣는다', () => {
+    const c = newNoteContent('본문', new Date(2026, 11, 21, 9, 0), { type: '메모' });
+    const { meta, body } = splitFrontmatter(c);
+    expect(meta.id).toMatch(/^20261221-[a-z0-9]{6}$/);
+    expect(meta.created.startsWith('2026-12-21T09:00:00')).toBe(true);
+    expect(meta.type).toBe('메모');
+    expect(body).toBe('본문');
+  });
+});
+
+describe('이름 바꾸면 링크 수정', () => {
+  const paths = ['회의/1월 회의.md', '단가.md', '다른/단가.md'];
+  const resolve = makeResolver(paths, new Map([['단가.md', ['가격']]]));
+
+  it('제목·경로·제목#·별칭 표시를 유지하며 고친다', () => {
+    const src = '[[단가]] [[단가#요약]] [[단가|여기]] ![[단가]] [[다른/단가]] [[가격]] `[[단가]]`';
+    const out = rewriteLinks(src, '단가.md', '자료/단가표.md', resolve, true);
+    expect(out).toBe('[[단가표]] [[단가표#요약]] [[단가표|여기]] ![[단가표]] [[다른/단가]] [[가격]] `[[단가표]]`');
+  });
+
+  it('새 제목이 겹치면 경로로, 원래 경로로 걸었으면 경로로 쓴다', () => {
+    expect(rewriteLinks('[[단가]]', '단가.md', 'x/회의.md', resolve, false)).toBe('[[x/회의]]');
+    expect(rewriteLinks('[[회의/1월 회의]]', '회의/1월 회의.md', '회의/2월 회의.md', resolve, true)).toBe('[[회의/2월 회의]]');
+  });
+});
+
+describe('링크 안 된 언급', () => {
+  const terms = [
+    { term: '김부장', target: '김철수.md', title: '김철수' },
+    { term: '김철수', target: '김철수.md', title: '김철수' },
+    { term: '프로젝트', target: '프로젝트.md', title: '프로젝트' },
+    { term: 'API', target: 'API.md', title: 'API' },
+    { term: '2026-12-20', target: 'd.md', title: '2026-12-20' },
+  ];
+
+  it('조사가 붙은 한글도 찾고, 링크·코드·주소·속성 영역과 단어 중간은 건너뛴다', () => {
+    const src = '---\nmemo: 김부장\n---\n김부장이 [[김철수]]와 프로젝트A 논의. 프로젝트 일정. `김부장` https://x.com/API APIs API 2026-12-20';
+    const found = findMentions(src, terms).map((m) => m.text);
+    expect(found).toEqual(['김부장', '프로젝트', 'API']);
+  });
+
+  it('제목이면 [[제목]], 별칭이면 [[제목|별칭]]으로 바꾼다', () => {
+    const src = '김부장이 오늘 김철수 님과';
+    expect(linkMentions(src, findMentions(src, terms))).toBe('[[김철수|김부장]]이 오늘 [[김철수]] 님과');
+  });
+});
+
+describe('할 일', () => {
+  const src = '---\ntags: [a]\n---\n- [ ] 계약서 보내기 📅 2026-12-29\n* [x] 견적\n```\n- [ ] 코드 안\n```\n> 1. [ ] 인용 안 due:2027-01-05\n- 그냥 목록';
+
+  it('코드 밖의 할 일과 기한을 찾는다', () => {
+    const t = extractTasks(src);
+    expect(t.map((x) => [x.line, x.done, x.due])).toEqual([
+      [3, false, '2026-12-29'],
+      [4, true, undefined],
+      [8, false, '2027-01-05'],
+    ]);
+    expect(taskLabel(t[0].text)).toBe('계약서 보내기');
+  });
+
+  it('체크 상태를 바꾼다', () => {
+    const out = toggleTaskLine(src, 3);
+    expect(out.split('\n')[3]).toBe('- [x] 계약서 보내기 📅 2026-12-29');
+    expect(toggleTaskLine(out, 4).split('\n')[4]).toBe('* [ ] 견적');
+    expect(toggleTaskLine(src, 9)).toBe(src);
+  });
+});
+
+describe('아웃라인과 보기 화면', () => {
+  it('코드 밖의 제목을 찾고, 보기 화면의 id와 맞춘다', () => {
+    const src = '# 회의 **요약**\n```\n# 코드\n```\n## 결정 사항';
+    const h = extractHeadings(src);
+    expect(h.map((x) => [x.level, x.line])).toEqual([[1, 0], [2, 4]]);
+    const html = renderMarkdown(src, () => true);
+    for (const x of h) expect(html).toContain(`id="${x.id}"`);
+    expect(headingId('결정 사항')).toBe('h-결정-사항');
+  });
+
+  it('콜아웃, 이미지 첨부, 노트 끼워 넣기(한 단계만), 제목 링크', () => {
+    const html = renderMarkdown('> [!warning] 조심\n> 내용\n\n![[attachments/a.png|300]]\n\n![[다른 노트]]\n\n[[단가#요약|요약 보기]]', {
+      exists: () => true,
+      embed: (t) => (t === '다른 노트' ? { title: '다른 노트', content: '---\nid: 1\n---\n안쪽 ![[다른 노트]]' } : undefined),
+    });
+    expect(html).toContain('class="callout callout-warning"');
+    expect(html).toContain('<div class="callout-title">조심</div>');
+    expect(html).toContain('data-attachment="attachments/a.png"');
+    expect(html).toContain('width="300"');
+    expect(html).toContain('class="embed"');
+    expect(html.match(/class="embed"/g)).toHaveLength(1);
+    expect(html).toContain('data-heading="h-요약"');
+    expect(html).not.toContain('id: 1');
+  });
+});
+
+describe('검색 조건', () => {
+  it('문구, 제외, 조건, 태그를 나눈다', () => {
+    expect(parseQuery('회의 "단가 인하" -보류 #계약 type:회의록 person:김 folder:inbox')).toEqual({
+      terms: ['회의', '단가 인하'],
+      excludes: ['보류'],
+      filters: [
+        { key: 'tag', value: '계약', negate: false },
+        { key: 'type', value: '회의록', negate: false },
+        { key: 'people', value: '김', negate: false },
+        { key: 'path', value: 'inbox', negate: false },
+      ],
+    });
+  });
+
+  it('속성·초성·기간으로 찾는다', () => {
+    const d = new Date(2026, 11, 20);
+    const ns = [
+      note('회의록.md', newNoteContent('단가 인하 결정', d, { type: '회의록', project: 'A', people: ['김철수'] })),
+      note('아이디어.md', newNoteContent('- [ ] 해 보기', new Date(2026, 10, 1), { type: '아이디어', pinned: true })),
+    ];
+    const cs = buildNoteCards(ns);
+    const find = (q: string) => searchNotes(ns, q, cs).map((h) => h.note.path);
+    expect(find('type:회의록 project:a')).toEqual(['회의록.md']);
+    expect(find('people:김철수 "인하 결정"')).toEqual(['회의록.md']);
+    expect(find('ㅎㅇㄹ')).toEqual(['회의록.md']);
+    expect(find('has:task')).toEqual(['아이디어.md']);
+    expect(find('is:pinned')).toEqual(['아이디어.md']);
+    expect(find('after:2026-12-01')).toEqual(['회의록.md']);
+    expect(find('before:2026-11-30')).toEqual(['아이디어.md']);
+    expect(find('-type:회의록')).toEqual(['아이디어.md']);
+    expect(toChosung('회의록 A')).toBe('ㅎㅇㄹ A');
+  });
+
+  it('별칭으로도 찾고, 카드에 속성이 들어간다', () => {
+    const ns = [note('김철수.md', '---\naliases: [김부장]\nstatus: 진행\ndue: 2026-12-29\n---\n연락처')];
+    const cs = buildNoteCards(ns);
+    expect(searchNotes(ns, '김부장', cs).length).toBe(1);
+    expect(cs.get('김철수.md')).toMatchObject({ aliases: ['김부장'], status: '진행', due: '2026-12-29', pinned: false });
+  });
+});
+
+describe('템플릿과 데일리 노트', () => {
+  const d = new Date(2026, 11, 21, 14, 5);
+
+  it('기본 템플릿으로 새 노트를 만들고 변수를 채운다', () => {
+    const tpl = listTemplates([]).find((t) => t.name === '회의록')!;
+    const c = contentFromTemplate(tpl, '1월 회의', d);
+    const { meta, body } = splitFrontmatter(c);
+    expect(meta.type).toBe('회의록');
+    expect(meta.id).toBeTruthy();
+    expect(body).toContain('- 일시: 2026-12-21 14:05');
+  });
+
+  it('사용자 템플릿이 같은 이름의 기본 템플릿을 대신하고, 있는 속성은 덮어쓰지 않는다', () => {
+    const user = note('templates/회의록.md', '---\ntype: 미팅\nproject: B\n---\n# {{title}}');
+    const tpls = listTemplates([user]);
+    expect(tpls.filter((t) => t.name === '회의록')).toHaveLength(1);
+    expect(tpls[0].path).toBe('templates/회의록.md');
+    const r = mergeTemplateProps('---\ntype: 메모\n---\n본문', tpls[0], '제목', d);
+    expect(splitFrontmatter(r.content).meta).toEqual({ type: '메모', project: 'B' });
+    expect(r.body).toBe('# 제목');
+  });
+
+  it('데일리 경로와 날짜 이동', () => {
+    expect(dailyPath(d)).toBe('daily/2026-12-21.md');
+    expect(dailyDate('daily/2026-12-21.md')!.getDate()).toBe(21);
+    expect(dailyDate('inbox/2026-12-21.md')).toBeUndefined();
+    expect(dailyPath(shiftDays(d, 11))).toBe('daily/2027-01-01.md');
+  });
+});
+
+describe('태그 관리', () => {
+  it('속성과 본문, 하위 태그까지 바꾸고 코드 안은 두며 중복은 합친다', () => {
+    const src = '---\ntags: [계약서, 거래처]\n---\n#계약서 진행 #계약서/초안 #계약서류 `#계약서`';
+    const out = renameTag(src, '계약서', '계약');
+    expect(out).toBe('---\ntags: [계약, 거래처]\n---\n#계약 진행 #계약/초안 #계약서류 `#계약서`');
+    expect(renameTag('---\ntags: [a, b]\n---\n', 'a', 'b')).toBe('---\ntags: [b]\n---\n');
+  });
+
+  it('태그별 노트 수', () => {
+    const cs = buildNoteCards([note('1.md', '#a #b'), note('2.md', '#A')]);
+    expect(tagCounts(cs.values())).toEqual([
+      { tag: 'a', count: 2 },
+      { tag: 'b', count: 1 },
+    ]);
+  });
+});
+
+describe('첨부와 AI 카드 동기화', () => {
+  it('안 올린 첨부만 올리고, kb/notes.jsonl 이 바뀌면 받는다', async () => {
+    const storage = new MemoryStorage();
+    await storage.putFile({ path: 'attachments/a.png', data: new Blob([new Uint8Array([1, 2])]), uploaded: false });
+    await storage.putFile({ path: 'attachments/b.png', data: new Blob([new Uint8Array([3])]), uploaded: true });
+    const written: string[] = [];
+    const kb = '{"path":"a.md","summary":"요약"}\n깨진 줄\n{"path":"b.md","tags":["x"]}\n';
+    const remote = {
+      others: new Map([['kb/notes.jsonl', 'k1']]),
+      readRaw: async () => new TextEncoder().encode(kb).buffer as ArrayBuffer,
+      writeFile: async (p: string) => void written.push(p),
+    };
+    const r = await syncExtras(storage, remote);
+    expect(written).toEqual(['attachments/a.png']);
+    expect(r).toMatchObject({ uploaded: 1, kbChanged: true, errors: [] });
+    expect((await storage.getFile('attachments/a.png'))!.uploaded).toBe(true);
+    expect((await storage.getSetting<{ cards: unknown[] }>('kb'))!.cards).toHaveLength(2);
+    expect((await syncExtras(storage, remote)).kbChanged).toBe(false);
+  });
+
+  it('AI 카드는 요약·태그·개체를 덧붙이고, 바뀐 노트는 표시한다', () => {
+    const ns = [note('a.md', '첫 줄 #x'), note('b.md', '둘')];
+    const ai = new Map(parseJsonl('{"path":"a.md","summary":"AI 요약","tags":["y","X"],"entities":["김철수"],"sha":"s1"}\n{"path":"b.md","summary":"옛 요약","sha":"old"}').map((c) => [c.path, c]));
+    const cs = buildNoteCards(ns, ai, (_p, sha) => sha === 's1');
+    expect(cs.get('a.md')).toMatchObject({ summary: 'AI 요약', aiSummary: true, aiStale: false, tags: ['x', 'y'], entities: ['김철수'] });
+    expect(cs.get('b.md')!.aiStale).toBe(true);
+  });
+
+  it('첨부 파일 이름', () => {
+    const p = attachmentPath({ name: 'IMG_1.JPG' }, new Date(2026, 11, 21, 9, 8, 7));
+    expect(p).toMatch(/^attachments\/20261221-090807-[a-z0-9]{1,4}\.jpg$/);
+    expect(attachmentPath({ type: 'image/jpeg' })).toMatch(/\.jpg$/);
+  });
+});
+
+describe('목록 미리보기 글자', () => {
+  it('링크·강조·목록 기호를 빼고 읽을 글자만 남긴다', () => {
+    expect(previewLine('[[김철수 부장|김부장]]이 **단가** 얘기 [[폴더/노트#제목]] ![[attachments/a.png]]')).toBe('김부장이 단가 얘기 노트 (첨부)');
+    expect(previewLine('- [ ] 할 일 `코드`')).toBe('할 일 코드');
+    expect(previewLine('> [!tip] 참고')).toBe('참고');
   });
 });

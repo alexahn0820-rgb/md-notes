@@ -22,8 +22,15 @@ export default defineConfig({
         background_color: '#ffffff',
         theme_color: '#4f46e5',
         // 안드로이드·PC: 앱 아이콘을 길게 누르거나 오른쪽 클릭하면 "빠른 메모"
+        // 안드로이드: 다른 앱의 "공유"에서 MD 노트를 고르면 빠른 메모로
+        share_target: {
+          action: './',
+          method: 'GET',
+          params: { title: 'title', text: 'text', url: 'url' },
+        },
         shortcuts: [
           { name: '빠른 메모', short_name: '메모', url: './?memo=1', icons: [{ src: 'pwa-192.png', sizes: '192x192' }] },
+          { name: '오늘 데일리 노트', short_name: '오늘', url: './?daily=1', icons: [{ src: 'pwa-192.png', sizes: '192x192' }] },
         ],
         icons: [
           { src: 'pwa-192.png', sizes: '192x192', type: 'image/png' },

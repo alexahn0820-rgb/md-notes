@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Annotation, EditorState } from '@codemirror/state';
-import { EditorView, keymap, placeholder } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin, keymap, placeholder, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { RangeSetBuilder } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
@@ -25,6 +26,14 @@ export interface EditorHandle {
   wrap(before: string, after: string): void;
   linePrefix(prefix: string): void;
   focus(): void;
+  /** 해당 줄(0부터)로 커서를 옮기고 보이게 한다 */
+  gotoLine(line: number): void;
+  /** 커서 위치에 글자 넣기 */
+  insert(text: string): void;
+  /** 선택한 글자 (없으면 빈 문자열) */
+  selection(): string;
+  /** 선택한 부분을 바꾸기 */
+  replaceSelection(text: string): void;
 }
 
 interface Props {
@@ -33,6 +42,8 @@ interface Props {
   onChange: (value: string) => void;
   linkOptions: () => LinkOption[];
   autoFocus?: boolean;
+  /** 이미지를 붙여넣거나 끌어다 놓았을 때 */
+  onFiles?: (files: File[]) => void;
 }
 
 function wikiCompletion(getOptions: () => LinkOption[]) {
@@ -59,6 +70,34 @@ function wikiCompletion(getOptions: () => LinkOption[]) {
   };
 }
 
+const fmLine = Decoration.line({ class: 'cm-frontmatter' });
+
+/** 맨 위 속성 영역(--- … ---)을 흐린 글씨로. 마크다운 제목 밑줄 규칙에 걸리지 않게 */
+const frontmatterStyle = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = this.build(view);
+    }
+    update(u: ViewUpdate) {
+      if (u.docChanged) this.decorations = this.build(u.view);
+    }
+    build(view: EditorView) {
+      const b = new RangeSetBuilder<Decoration>();
+      const doc = view.state.doc;
+      if (doc.lines < 2 || doc.line(1).text.trim() !== '---') return b.finish();
+      for (let i = 2; i <= Math.min(doc.lines, 200); i++) {
+        if (doc.line(i).text.trim() === '---') {
+          for (let k = 1; k <= i; k++) b.add(doc.line(k).from, doc.line(k).from, fmLine);
+          break;
+        }
+      }
+      return b.finish();
+    }
+  },
+  { decorations: (v) => v.decorations },
+);
+
 const theme = EditorView.theme({
   '&': { height: '100%', fontSize: '16px', backgroundColor: 'transparent', color: 'var(--fg)' },
   '.cm-scroller': { fontFamily: 'inherit', lineHeight: '1.65', overflow: 'auto' },
@@ -77,9 +116,11 @@ const theme = EditorView.theme({
 });
 
 export const Editor = forwardRef<EditorHandle, Props>(function Editor(
-  { docKey, value, onChange, linkOptions, autoFocus },
+  { docKey, value, onChange, linkOptions, autoFocus, onFiles },
   ref,
 ) {
+  const onFilesRef = useRef(onFiles);
+  onFilesRef.current = onFiles;
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -96,6 +137,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(
           history(),
           closeBrackets(),
           markdown(),
+          frontmatterStyle,
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           EditorView.lineWrapping,
           placeholder('여기에 마크다운으로 작성하세요. [[ 를 입력하면 링크를 고를 수 있어요.'),
@@ -103,6 +145,22 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(
           keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
           EditorView.contentAttributes.of({ autocapitalize: 'sentences', spellcheck: 'false' }),
           theme,
+          EditorView.domEventHandlers({
+            paste(e) {
+              const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+              if (!files.length || !onFilesRef.current) return false;
+              e.preventDefault();
+              onFilesRef.current(files);
+              return true;
+            },
+            drop(e) {
+              const files = [...(e.dataTransfer?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+              if (!files.length || !onFilesRef.current) return false;
+              e.preventDefault();
+              onFilesRef.current(files);
+              return true;
+            },
+          }),
           EditorView.updateListener.of((u) => {
             if (u.docChanged && !u.transactions.some((t) => t.annotation(External))) {
               onChangeRef.current(u.state.doc.toString());
@@ -131,8 +189,14 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(
     if (!view || view.composing) return;
     const cur = view.state.doc.toString();
     if (cur === value) return;
+    // 바뀐 가운데 부분만 고쳐서 커서 위치가 튀지 않게 한다
+    let start = 0;
+    const max = Math.min(cur.length, value.length);
+    while (start < max && cur[start] === value[start]) start++;
+    let end = 0;
+    while (end < max - start && cur[cur.length - 1 - end] === value[value.length - 1 - end]) end++;
     view.dispatch({
-      changes: { from: 0, to: cur.length, insert: value },
+      changes: { from: start, to: cur.length - end, insert: value.slice(start, value.length - end) },
       annotations: [External.of(true)],
     });
   }, [value]);
@@ -162,6 +226,32 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(
     },
     focus() {
       viewRef.current?.focus();
+    },
+    gotoLine(line) {
+      const view = viewRef.current;
+      if (!view) return;
+      const l = view.state.doc.line(Math.min(Math.max(line + 1, 1), view.state.doc.lines));
+      view.dispatch({ selection: { anchor: l.from }, effects: EditorView.scrollIntoView(l.from, { y: 'start', yMargin: 40 }) });
+      view.focus();
+    },
+    insert(text) {
+      const view = viewRef.current;
+      if (!view) return;
+      const { from, to } = view.state.selection.main;
+      view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length } });
+      view.focus();
+    },
+    selection() {
+      const view = viewRef.current;
+      if (!view) return '';
+      const { from, to } = view.state.selection.main;
+      return view.state.sliceDoc(from, to);
+    },
+    replaceSelection(text) {
+      const view = viewRef.current;
+      if (!view) return;
+      const { from, to } = view.state.selection.main;
+      view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length } });
     },
   }));
 

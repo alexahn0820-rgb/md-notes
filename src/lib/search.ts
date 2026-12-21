@@ -8,7 +8,7 @@ export interface SearchHit {
 }
 
 /** 공백으로 나눈 모든 단어가 제목이나 본문에 들어 있는 노트. 제목 일치가 먼저 온다 */
-export function searchNotes(notes: Note[], query: string): SearchHit[] {
+export function searchNotes(notes: Note[], query: string, tagsOf?: (note: Note) => string[]): SearchHit[] {
   const terms = nfc(query).toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return [];
   const hits: { hit: SearchHit; score: number }[] = [];
@@ -17,7 +17,9 @@ export function searchNotes(notes: Note[], query: string): SearchHit[] {
     // 속성 영역(created: … 등)은 검색 대상에서 뺀다
     const text = nfc(splitFrontmatter(note.content).body);
     const body = text.toLowerCase();
-    if (!terms.every((t) => title.includes(t) || body.includes(t))) continue;
+    const tags = tagsOf ? tagsOf(note).map((t) => '#' + nfc(t).toLowerCase()) : [];
+    const has = (t: string) => title.includes(t) || body.includes(t) || (t.startsWith('#') && tags.includes(t));
+    if (!terms.every(has)) continue;
     const score = terms.filter((t) => title.includes(t)).length;
     hits.push({ hit: { note, snippet: snippetOf(text, body, terms) }, score });
   }

@@ -18,9 +18,19 @@ export function splitFrontmatter(content: string): Frontmatter {
   const m = FM.exec(content);
   if (!m) return { meta: {}, body: content };
   const meta: Record<string, string> = {};
+  let last = '';
   for (const line of m[1].split(/\r?\n/)) {
+    // 옵시디언식 목록:  tags:\n  - 회의\n  - 계약  →  "회의, 계약"
+    const item = /^\s*-\s+(.*)$/.exec(line);
+    if (item && last) {
+      meta[last] = meta[last] ? `${meta[last]}, ${item[1].trim()}` : item[1].trim();
+      continue;
+    }
     const i = line.indexOf(':');
-    if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    if (i > 0) {
+      last = line.slice(0, i).trim();
+      meta[last] = line.slice(i + 1).trim();
+    }
   }
   // 속성 영역 뒤에 띄운 빈 줄 하나는 본문에 넣지 않는다
   return { meta, body: content.slice(m[0].length).replace(/^\r?\n/, '') };

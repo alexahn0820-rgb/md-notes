@@ -4,6 +4,8 @@ import { searchNotes } from '../src/lib/search';
 import { quickMemoPath, toNotePath } from '../src/lib/paths';
 import { displayDate, localIso, splitFrontmatter, withCreated } from '../src/lib/frontmatter';
 import { previewLine } from '../src/lib/search';
+import { buildNoteCards, parseTags } from '../src/lib/cards';
+import { buildGraph, layoutGraph } from '../src/lib/graph';
 import { strToU8, zipSync } from 'fflate';
 import { buildZip } from '../src/lib/exportZip';
 import { planZipImport } from '../src/lib/importZip';
@@ -128,5 +130,87 @@ describe('작성일과 빠른 메모', () => {
   it('빠른 메모는 inbox/날짜 시각.md, 겹치면 번호를 붙인다', () => {
     expect(quickMemoPath(d, () => false)).toBe('inbox/2026-12-20 1530.md');
     expect(quickMemoPath(d, (p) => p === 'inbox/2026-12-20 1530.md')).toBe('inbox/2026-12-20 1530 2.md');
+  });
+});
+
+describe('노트 카드', () => {
+  const d = new Date(2026, 11, 20, 9, 0);
+  const notes = [
+    note('회의/1월 회의.md', withCreated('A업체와 [[단가]] 협의. [[김부장]] 참석 #거래처 #계약', d)),
+    note('단가.md', '---\ntags:\n  - 계약\n  - 2027\n---\n\n단가 정리. [[회의/1월 회의|회의록]]'),
+    note('김부장.md', '연락처'),
+    note('외톨이.md', '`#코드안태그` 그리고 색상 #fff 와 [[없는 노트]]'),
+  ];
+  const cards = buildNoteCards(notes);
+
+  it('작성일, 요약(첫 줄), 폴더를 채운다', () => {
+    const c = cards.get('회의/1월 회의.md')!;
+    expect(c.title).toBe('1월 회의');
+    expect(c.folder).toBe('회의');
+    expect(displayDate(c.created!)).toBe('2026-12-20 09:00');
+    expect(c.summary.startsWith('A업체와')).toBe(true);
+  });
+
+  it('링크·백링크·없는 링크를 구분한다 (별칭과 경로 링크 포함)', () => {
+    expect(cards.get('회의/1월 회의.md')!.links.sort()).toEqual(['김부장.md', '단가.md']);
+    expect(cards.get('회의/1월 회의.md')!.backlinks).toEqual(['단가.md']);
+    expect(cards.get('김부장.md')!.backlinks).toEqual(['회의/1월 회의.md']);
+    expect(cards.get('외톨이.md')!.missing).toEqual(['없는 노트']);
+  });
+
+  it('속성 목록과 본문 #태그를 모으고, 코드 안 #과 숫자로 시작하는 #은 무시한다', () => {
+    expect(cards.get('회의/1월 회의.md')!.tags).toEqual(['거래처', '계약']);
+    expect(cards.get('단가.md')!.tags).toEqual(['계약', '2027']);
+    expect(cards.get('외톨이.md')!.tags).toEqual(['fff']);
+    expect(parseTags({ tags: '[a, "b", #c]' }, '# 제목\n본문 #A')).toEqual(['a', 'b', 'c']);
+  });
+
+  it('"#태그" 검색은 속성의 태그로도 찾는다', () => {
+    const tagsOf = (n: { path: string }) => cards.get(n.path)?.tags ?? [];
+    expect(searchNotes(notes, '#계약', tagsOf).map((h) => h.note.path).sort()).toEqual(['단가.md', '회의/1월 회의.md']);
+    expect(searchNotes(notes, '#계약').map((h) => h.note.path)).toEqual(['회의/1월 회의.md']);
+  });
+});
+
+describe('링크 그래프', () => {
+  const notes = [
+    note('a.md', '[[b]] [[c]]'),
+    note('b.md', '[[a]]'), // a↔b 는 선 하나
+    note('c.md', '[[d]]'),
+    note('d.md', ''),
+    note('외톨이.md', ''),
+  ];
+  const cards = buildNoteCards(notes);
+
+  it('전체 그래프: 양방향 링크는 선 하나, 연결 없는 노트도 포함', () => {
+    const g = buildGraph(cards);
+    expect(g.nodes.map((n) => n.id)).toEqual(['a.md', 'b.md', 'c.md', 'd.md', '외톨이.md']);
+    expect(g.edges).toHaveLength(3);
+    expect(g.nodes.find((n) => n.id === 'a.md')!.degree).toBe(2);
+    expect(buildGraph(cards, { hideOrphans: true }).nodes.map((n) => n.id)).not.toContain('외톨이.md');
+  });
+
+  it('주변 그래프: 1단계·2단계', () => {
+    expect(buildGraph(cards, { center: 'a.md' }).nodes.map((n) => n.id)).toEqual(['a.md', 'b.md', 'c.md']);
+    expect(buildGraph(cards, { center: 'a.md', depth: 2 }).nodes.map((n) => n.id)).toEqual(['a.md', 'b.md', 'c.md', 'd.md']);
+  });
+
+  it('배치: 값이 유한하고, 같은 입력은 같은 결과, 연결된 노드가 더 가깝다', () => {
+    const g1 = buildGraph(cards);
+    const g2 = buildGraph(cards);
+    expect(g1.nodes.every((n) => Number.isFinite(n.x) && Number.isFinite(n.y))).toBe(true);
+    expect(g1.nodes.map((n) => [n.x, n.y])).toEqual(g2.nodes.map((n) => [n.x, n.y]));
+    const pos = new Map(g1.nodes.map((n) => [n.id, n]));
+    const dist = (a: string, b: string) => Math.hypot(pos.get(a)!.x - pos.get(b)!.x, pos.get(a)!.y - pos.get(b)!.y);
+    expect(dist('a.md', 'b.md')).toBeLessThan(dist('b.md', 'd.md'));
+  });
+
+  it('노드 300개도 계산한다', () => {
+    const nodes = Array.from({ length: 300 }, (_, i) => ({ id: String(i), label: String(i), degree: 1, x: 0, y: 0 }));
+    const edges = nodes.slice(1).map((n, i) => ({ source: String(i), target: n.id }));
+    const t = Date.now();
+    layoutGraph(nodes, edges);
+    expect(nodes.every((n) => Number.isFinite(n.x))).toBe(true);
+    expect(Date.now() - t).toBeLessThan(3000);
   });
 });

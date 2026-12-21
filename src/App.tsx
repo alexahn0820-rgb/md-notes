@@ -7,9 +7,11 @@ import { Editor, type EditorHandle, type LinkOption } from './components/Editor'
 import { Preview } from './components/Preview';
 import { Settings } from './components/Settings';
 import { Icon } from './components/Icon';
-import { findBacklinks, resolveLink } from './lib/links';
+import { resolveLink } from './lib/links';
+import { buildNoteCards, type NoteCard } from './lib/cards';
+import { GraphView } from './components/GraphView';
 import { folderOf, quickMemoPath, stemOf, titleOf, toNotePath, uniquePath } from './lib/paths';
-import { splitFrontmatter, withCreated } from './lib/frontmatter';
+import { displayDate, splitFrontmatter, withCreated } from './lib/frontmatter';
 import { previewLine, searchNotes } from './lib/search';
 import { exportZip } from './lib/exportZip';
 import { planZipImport } from './lib/importZip';
@@ -18,7 +20,7 @@ const storage = new IndexedDBStorage();
 const SAVE_DELAY = 500;
 const SYNC_AFTER_EDIT = 5000;
 
-type View = 'list' | 'note' | 'settings';
+type View = 'list' | 'note' | 'graph' | 'settings';
 type SyncState = 'idle' | 'syncing' | 'done' | 'error' | 'offline';
 interface NavState {
   view: View;
@@ -189,8 +191,12 @@ export default function App() {
     [allNotes, bases],
   );
 
-  const backlinks = useMemo(() => (current ? findBacklinks(current.path, notes) : []), [current, notes]);
-  const results = useMemo(() => (query.trim() ? searchNotes(notes, query) : null), [notes, query]);
+  const cards = useMemo(() => buildNoteCards(notes), [notes]);
+  const card = current ? cards.get(current.path) : undefined;
+  const results = useMemo(
+    () => (query.trim() ? searchNotes(notes, query, (n) => cards.get(n.path)?.tags ?? []) : null),
+    [notes, query, cards],
+  );
   const linkExists = useCallback((t: string) => !!resolveLink(t, paths), [paths]);
 
   const linkOptions = useCallback((): LinkOption[] => {
@@ -425,6 +431,9 @@ export default function App() {
       <header className="bar">
         <h1 className="bar-title brand">MD 노트</h1>
         {statusPill}
+        <button className="icon-btn" onClick={() => go({ view: 'graph' })} aria-label="그래프" title="그래프">
+          <Icon name="graph" />
+        </button>
         <button className="icon-btn" onClick={() => go({ view: 'settings' })} aria-label="설정">
           <Icon name="settings" />
         </button>
@@ -454,6 +463,7 @@ export default function App() {
               </div>
               {folderOf(note.path) && <div className="note-folder">{folderOf(note.path)}</div>}
               <div className="note-snippet">{snippet || '내용 없음'}</div>
+              <CardLine card={cards.get(note.path)} />
             </button>
           </li>
         ))}
@@ -526,20 +536,62 @@ export default function App() {
           <Preview content={current.content} exists={linkExists} onLink={(t) => void followLink(t)} />
         )}
       </div>
-      <details className="backlinks">
-        <summary>백링크 {backlinks.length}</summary>
-        {backlinks.length ? (
-          <ul>
-            {backlinks.map((n) => (
-              <li key={n.path}>
-                <button onClick={() => void openNote(n.path)}>{stemOf(n.path)}</button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="muted small">이 노트를 [[링크]]하는 노트가 없습니다.</p>
-        )}
-      </details>
+      {card && (
+        <details className="backlinks">
+          <summary>
+            연결 {card.links.length} · 백링크 {card.backlinks.length}
+            {card.tags.length > 0 && ` · 태그 ${card.tags.length}`}
+          </summary>
+          <p className="card-facts">
+            {card.created && `작성 ${displayDate(card.created)} · `}
+            수정 {new Date(card.updatedAt).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' })}
+          </p>
+          {card.tags.length > 0 && (
+            <div className="card-section">
+              <h3>태그</h3>
+              <div className="chips">
+                {card.tags.map((t) => (
+                  <button key={t} className="chip" onClick={() => { setQuery('#' + t); go({ view: 'list' }); }}>
+                    #{t}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="card-section">
+            <h3>이 노트가 링크한 노트</h3>
+            {card.links.length || card.missing.length ? (
+              <div className="chips">
+                {card.links.map((p) => (
+                  <button key={p} className="chip" onClick={() => void openNote(p)}>{stemOf(p)}</button>
+                ))}
+                {card.missing.map((t) => (
+                  <button key={t} className="chip missing" title="아직 없는 노트 (누르면 만듭니다)" onClick={() => void followLink(t)}>
+                    {t}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="muted small">없음. 본문에 [[노트 제목]]을 쓰면 연결됩니다.</p>
+            )}
+          </div>
+          <div className="card-section">
+            <h3>백링크 (이 노트를 링크한 노트)</h3>
+            {card.backlinks.length ? (
+              <div className="chips">
+                {card.backlinks.map((p) => (
+                  <button key={p} className="chip" onClick={() => void openNote(p)}>{stemOf(p)}</button>
+                ))}
+              </div>
+            ) : (
+              <p className="muted small">없음</p>
+            )}
+          </div>
+          <button className="btn" onClick={() => go({ view: 'graph', path: card.path })}>
+            그래프에서 보기
+          </button>
+        </details>
+      )}
     </div>
   ) : (
     <div className="panel note-panel placeholder-panel">
@@ -548,7 +600,18 @@ export default function App() {
   );
 
   const main =
-    nav.view === 'settings' ? (
+    nav.view === 'graph' ? (
+      <GraphView
+        key={nav.path ?? ''}
+        cards={cards}
+        center={nav.path}
+        onOpen={(p) => {
+          setMode('edit');
+          void openNote(p);
+        }}
+        onBack={back}
+      />
+    ) : nav.view === 'settings' ? (
       <Settings
         settings={settings}
         noteCount={notes.length}
@@ -617,5 +680,23 @@ function TitleInput({
       enterKeyHint="done"
       aria-label="노트 제목 (폴더/제목)"
     />
+  );
+}
+
+/** 목록에 보이는 노트 카드 한 줄: 작성일 · 링크 · 백링크 · 태그 */
+function CardLine({ card }: { card?: NoteCard }) {
+  if (!card) return null;
+  const parts: string[] = [];
+  if (card.created) parts.push(`작성 ${displayDate(card.created).slice(2, 10).replace(/-/g, '.')}`);
+  if (card.links.length) parts.push(`링크 ${card.links.length}`);
+  if (card.backlinks.length) parts.push(`백링크 ${card.backlinks.length}`);
+  if (!parts.length && !card.tags.length) return null;
+  return (
+    <div className="note-card-line">
+      {parts.join(' · ')}
+      {card.tags.slice(0, 4).map((t) => (
+        <span key={t} className="tag"> #{t}</span>
+      ))}
+    </div>
   );
 }

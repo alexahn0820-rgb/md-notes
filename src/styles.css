@@ -95,6 +95,7 @@ code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-si
 }
 .icon-btn.text { font-size: 0.95rem; font-weight: 600; color: var(--accent); padding: 0 8px; }
 .icon-btn:active { background: var(--accent-soft); }
+.icon-btn.on { background: var(--accent-soft); color: var(--accent); }
 .back-btn { margin-left: -6px; }
 .title-input {
   flex: 1; min-width: 0;

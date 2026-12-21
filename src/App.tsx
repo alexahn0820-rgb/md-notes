@@ -48,6 +48,8 @@ export default function App() {
   const [justCreated, setJustCreated] = useState<string | null>(null);
   /** 열자마자 본문에 커서를 둘 노트 (빠른 메모) */
   const [focusBody, setFocusBody] = useState<string | null>(null);
+  /** 노트 아래 카드 패널 펼침 */
+  const [infoOpen, setInfoOpen] = useState(false);
   /** 아무것도 쓰지 않고 나가면 지울 빠른 메모 */
   const quickMemos = useRef(new Set<string>());
   const [toast, setToast] = useState<string | null>(null);
@@ -508,6 +510,19 @@ export default function App() {
         >
           {mode === 'edit' ? '보기' : '편집'}
         </button>
+        <button
+          className={`icon-btn ${infoOpen ? 'on' : ''}`}
+          onClick={() => {
+            // 키보드를 내려야 아래 카드 패널이 보인다
+            if (!infoOpen) (document.activeElement as HTMLElement | null)?.blur();
+            setInfoOpen(!infoOpen);
+          }}
+          aria-label="노트 정보"
+          aria-pressed={infoOpen}
+          title="노트 정보"
+        >
+          <Icon name="info" size={21} />
+        </button>
         <button className="icon-btn" onClick={() => void deleteNote(current)} aria-label="삭제">
           <Icon name="trash" size={20} />
         </button>
@@ -537,7 +552,7 @@ export default function App() {
         )}
       </div>
       {card && (
-        <details className="backlinks">
+        <details className="backlinks" open={infoOpen} onToggle={(e) => setInfoOpen(e.currentTarget.open)}>
           <summary>
             연결 {card.links.length} · 백링크 {card.backlinks.length}
             {card.tags.length > 0 && ` · 태그 ${card.tags.length}`}
@@ -686,11 +701,10 @@ function TitleInput({
 /** 목록에 보이는 노트 카드 한 줄: 작성일 · 링크 · 백링크 · 태그 */
 function CardLine({ card }: { card?: NoteCard }) {
   if (!card) return null;
+  // 정보가 없어도 항상 보여서, 연결이 없는 노트도 한눈에 알 수 있게 한다
   const parts: string[] = [];
   if (card.created) parts.push(`작성 ${displayDate(card.created).slice(2, 10).replace(/-/g, '.')}`);
-  if (card.links.length) parts.push(`링크 ${card.links.length}`);
-  if (card.backlinks.length) parts.push(`백링크 ${card.backlinks.length}`);
-  if (!parts.length && !card.tags.length) return null;
+  parts.push(`링크 ${card.links.length}`, `백링크 ${card.backlinks.length}`);
   return (
     <div className="note-card-line">
       {parts.join(' · ')}

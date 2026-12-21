@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM으로 노트 카드와 지식 그래프를 만드는 방식</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1c1c22;
+    --muted: #6b6b76;
+    --border: #e2e2e8;
+    --soft: #f5f5f8;
+    --accent: #4f46e5;
+    --code-bg: #f1f1f5;
+    --line: #9a9aa6;
+    --tint: #efeff3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141418;
+      --fg: #e9e9ee;
+      --muted: #9a9aa6;
+      --border: #2e2e36;
+      --soft: #1c1c22;
+      --accent: #8b85ff;
+      --code-bg: #25252c;
+      --line: #6e6e7a;
+      --tint: #1f1f26;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', system-ui, sans-serif;
+    font-size: 16px;
+    line-height: 1.7;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 40px 16px 80px; }
+  h1 { font-size: 1.9rem; line-height: 1.3; margin: 0 0 6px; }
+  .byline { color: var(--muted); font-size: 0.9rem; margin-bottom: 28px; }
+  h2 {
+    font-size: 1.3rem; margin: 44px 0 12px; padding-top: 16px;
+    border-top: 1px solid var(--border);
+  }
+  h3 { font-size: 1.05rem; margin: 24px 0 8px; }
+  p { margin: 0 0 12px; }
+  a { color: var(--accent); }
+  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 0.88em; }
+  pre {
+    background: var(--code-bg); padding: 14px 16px; border-radius: 10px;
+    overflow-x: auto; font-size: 0.84rem; line-height: 1.55; margin: 10px 0 16px;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; }
+  nav.toc {
+    background: var(--soft); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 20px; margin-bottom: 8px; font-size: 0.95rem;
+  }
+  nav.toc ol { margin: 6px 0 0; padding-left: 20px; columns: 2; column-gap: 32px; }
+  @media (max-width: 600px) { nav.toc ol { columns: 1; } }
+  .table-wrap { overflow-x: auto; margin: 12px 0 16px; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+  th, td { border-bottom: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  td code { white-space: nowrap; }
+  .tag { display: inline-block; font-size: 0.75rem; padding: 0 6px; border-radius: 6px; background: var(--soft); border: 1px solid var(--border); color: var(--muted); }
+  .note {
+    background: var(--soft); border-left: 3px solid var(--accent);
+    padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 12px 0 16px; font-size: 0.94rem;
+  }
+  figure { margin: 16px 0; }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption { color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
+  ol li, ul li { margin-bottom: 4px; }
+  /* 다이어그램 */
+  .d-title { font-size: 15px; font-weight: 600; fill: var(--fg); }
+  .d-name { font-size: 13px; font-weight: 600; fill: var(--fg); }
+  .d-body { font-size: 11.5px; fill: var(--muted); }
+  .d-box { fill: var(--bg); stroke: var(--line); stroke-width: 1.25; }
+  .d-box.llm { stroke: var(--accent); stroke-width: 1.75; }
+  .d-layer { fill: none; stroke: var(--border); stroke-width: 1.25; }
+  .d-layer.tint { fill: var(--tint); }
+  .d-edge { fill: none; stroke: var(--line); stroke-width: 1.25; }
+  .d-edge.link { stroke-dasharray: 4 3; }
+  .d-arrow { fill: var(--line); }
+  .d-badge { font-size: 10.5px; font-weight: 600; fill: var(--accent); }
+  .g-note { fill: var(--bg); stroke: var(--line); stroke-width: 1.5; }
+  .g-ent { fill: var(--tint); stroke: var(--accent); stroke-width: 1.5; }
+  .g-label { font-size: 12.5px; font-weight: 600; fill: var(--fg); text-anchor: middle; }
+  .g-kind { font-size: 10px; fill: var(--muted); text-anchor: middle; }
+  .g-rel { font-size: 10.5px; fill: var(--accent); text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LLM으로 노트 카드와 지식 그래프를 만드는 방식</h1>
+  <div class="byline">2026-12-21 · 설계 문서 (구현 전)</div>
+
+  <nav class="toc" aria-label="목차">
+    <strong>목차</strong>
+    <ol>
+      <li><a href="#summary">요약</a></li>
+      <li><a href="#flow">전체 흐름</a></li>
+      <li><a href="#card">노트 카드 만들기</a></li>
+      <li><a href="#graph">지식 그래프 만들기</a></li>
+      <li><a href="#consistency">품질과 일관성 유지</a></li>
+      <li><a href="#run">실행 방식</a></li>
+      <li><a href="#app">앱에서의 활용</a></li>
+      <li><a href="#risk">비용, 개인정보, 한계</a></li>
+      <li><a href="#steps">적용 순서</a></li>
+    </ol>
+  </nav>
+
+  <section id="summary">
+    <h2>요약</h2>
+    <p>노트를 대충 써도 나중에 찾아 쓸 수 있도록, LLM(Claude)이 노트마다 <b>카드</b>(요약·태그·개체)를 만들고, 노트들 사이의 관계를 모아 <b>지식 그래프</b>를 만듭니다. 결과는 노트 저장소의 <code>kb/</code> 폴더에 텍스트 파일로 저장되고, 앱이 내려받아 목록·그래프·LLM 검색에 씁니다.</p>
+    <ul>
+      <li><b>지금 되어 있는 것</b>: 기기 안에서 계산하는 기본 카드(작성일, 첫 줄, 태그, 링크, 백링크)와 <code>[[링크]]</code> 그래프</li>
+      <li><b>이 문서가 다루는 것</b>: LLM이 본문을 읽고 <b>요약, 태그, 개체(사람·조직·프로젝트·개념), 개체 사이의 관계</b>를 채우는 단계</li>
+      <li><b>원칙</b>: 원본 노트는 고치지 않음 · 모든 관계에 출처 노트 · 바뀐 노트만 처리 · 위키는 사람이 승인</li>
+    </ul>
+  </section>
+
+  <section id="flow">
+    <h2>전체 흐름</h2>
+    <p>매일 밤(또는 노트가 올라올 때) 노트 저장소에서 아래 단계가 차례로 실행됩니다. 파란 테두리가 LLM이 일하는 단계입니다.</p>
+    <figure>
+      <svg viewBox="0 0 820 640" role="img" aria-label="노트에서 카드와 그래프가 만들어지는 흐름">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="d-arrow"/>
+          </marker>
+        </defs>
+        <rect x="140" y="10" width="540" height="62" rx="10" class="d-box"/>
+        <text x="160" y="36" class="d-name">원본 노트</text>
+        <text x="160" y="57" class="d-body">my-notes 저장소의 .md (사람이 씀, 이 흐름에서 수정하지 않음)</text>
+
+        <rect x="140" y="102" width="540" height="62" rx="10" class="d-box"/>
+        <text x="160" y="128" class="d-name">① 바뀐 노트 찾기</text>
+        <text x="160" y="149" class="d-body">kb/manifest.json의 "노트 경로 → 마지막 처리한 sha"와 비교 · 비공개 노트 제외</text>
+
+        <rect x="140" y="194" width="540" height="62" rx="10" class="d-box llm"/>
+        <text x="160" y="220" class="d-name">② 노트별 추출</text>
+        <text x="600" y="220" class="d-badge">LLM</text>
+        <text x="160" y="241" class="d-body">노트 1개 → 요약·태그·개체·관계(근거 문장 포함)를 정해진 JSON 형식으로</text>
+
+        <rect x="140" y="286" width="540" height="62" rx="10" class="d-box llm"/>
+        <text x="160" y="312" class="d-name">③ 개체 통합</text>
+        <text x="600" y="312" class="d-badge">LLM</text>
+        <text x="160" y="333" class="d-body">"김부장" = "김철수 부장"처럼 같은 대상을 하나로 · 기존 개체 목록 재사용</text>
+
+        <rect x="140" y="378" width="540" height="62" rx="10" class="d-box"/>
+        <text x="160" y="404" class="d-name">④ 저장과 검사</text>
+        <text x="160" y="425" class="d-body">kb/notes.jsonl, kb/graph.json 갱신 → 형식 검사 통과 시 커밋</text>
+
+        <rect x="140" y="470" width="540" height="62" rx="10" class="d-box llm"/>
+        <text x="160" y="496" class="d-name">⑤ 위키 갱신</text>
+        <text x="600" y="496" class="d-badge">LLM</text>
+        <text x="160" y="517" class="d-body">바뀐 개체의 wiki/ 페이지만 다시 정리 → PR로 올려 사람이 승인</text>
+
+        <rect x="140" y="562" width="540" height="62" rx="10" class="d-layer tint"/>
+        <text x="160" y="588" class="d-name">앱 동기화</text>
+        <text x="160" y="609" class="d-body">kb/ 읽기 전용 내려받기 → 목록 카드·그래프·LLM 검색에 사용</text>
+
+        <path d="M410 72 V100" class="d-edge" marker-end="url(#ar)"/>
+        <path d="M410 164 V192" class="d-edge" marker-end="url(#ar)"/>
+        <path d="M410 256 V284" class="d-edge" marker-end="url(#ar)"/>
+        <path d="M410 348 V376" class="d-edge" marker-end="url(#ar)"/>
+        <path d="M410 440 V468" class="d-edge" marker-end="url(#ar)"/>
+        <path d="M410 532 V560" class="d-edge" marker-end="url(#ar)"/>
+      </svg>
+      <figcaption>그림 1. 처리 단계. ②는 노트마다, ③·⑤는 바뀐 부분에 대해서만 실행됩니다.</figcaption>
+    </figure>
+
+    <h3>저장소에 생기는 파일</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>파일</th><th>내용</th><th>형식을 고른 이유</th></tr></thead>
+      <tbody>
+        <tr><td><code>kb/manifest.json</code></td><td>노트별 마지막 처리 sha, 처리 시각, 프롬프트 버전</td><td>바뀐 노트만 다시 처리하기 위함</td></tr>
+        <tr><td><code>kb/notes.jsonl</code></td><td>노트 카드. 한 줄에 노트 하나</td><td>노트 하나가 바뀌면 그 줄만 바뀌어 Git 기록이 깔끔함</td></tr>
+        <tr><td><code>kb/graph.json</code></td><td>개체(노드)와 관계(엣지), 관계마다 출처</td><td>수천 노드까지는 JSON 하나로 충분</td></tr>
+        <tr><td><code>wiki/*.md</code></td><td>개체·주제별 정리 페이지</td><td>평범한 노트라 지금 동기화로 바로 보임</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="card">
+    <h2>노트 카드 만들기</h2>
+    <p>카드는 "노트를 열지 않고도 무엇에 관한 노트인지 알 수 있는 한 줄 요약표"입니다. LLM 검색에서 가장 먼저 읽히는 자료라서, 짧고 형식이 일정해야 합니다.</p>
+
+    <h3>LLM에 주는 입력</h3>
+    <ul>
+      <li>노트 본문과 경로, 속성의 <code>created</code> (날짜 계산 기준)</li>
+      <li><b>지금까지 쓴 태그 목록</b>: 같은 뜻의 태그가 여러 개 생기지 않게 재사용을 유도</li>
+      <li><b>지금까지의 개체 목록</b>(이름과 별칭): 같은 사람·조직을 같은 이름으로 부르게 함</li>
+    </ul>
+
+    <h3>출력 형식 (한 줄 = 카드 하나)</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>필드</th><th>내용</th><th>채우는 쪽</th></tr></thead>
+      <tbody>
+        <tr><td><code>path</code>, <code>title</code>, <code>created</code></td><td>경로, 제목, 작성일</td><td>스크립트 (지금 앱 카드와 같음)</td></tr>
+        <tr><td><code>summary</code></td><td>2~3문장 요약. 원문에 없는 내용 금지</td><td>LLM</td></tr>
+        <tr><td><code>tags</code></td><td>3~6개. 기존 태그 우선, 본문의 #태그 포함</td><td>LLM + 본문</td></tr>
+        <tr><td><code>type</code></td><td>메모, 회의록, 아이디어, 할 일, 일지, 자료 중 하나</td><td>LLM</td></tr>
+        <tr><td><code>entities</code></td><td>등장하는 개체의 <b>정식 이름</b>(개체 목록 기준)</td><td>LLM</td></tr>
+        <tr><td><code>dates</code></td><td>본문 속 일정·기한. "다음 주 화요일" → 절대 날짜로</td><td>LLM</td></tr>
+        <tr><td><code>sha</code>, <code>v</code></td><td>처리한 원본 버전, 프롬프트 버전</td><td>스크립트</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>예시</h3>
+    <p>원본 노트 <code>inbox/2026-12-20 1530.md</code>:</p>
+<pre><code>---
+created: 2026-12-20T15:30:00+09:00
+---
+
+김부장님이랑 A사 단가 얘기함. 내년부터 5% 내리는 걸로 구두 합의.
+계약서는 다음 주 화요일까지 수정본 보내기로. #거래처</code></pre>
+    <p>만들어지는 카드 (<code>kb/notes.jsonl</code>의 한 줄):</p>
+<pre><code>{"path":"inbox/2026-12-20 1530.md","title":"2026-12-20 1530","created":"2026-12-20T15:30:00+09:00",
+ "summary":"김철수 부장과 A업체 단가를 협의해 2027년부터 5% 인하하기로 구두 합의했다. 계약서 수정본은 12월 29일까지 보내기로 했다.",
+ "tags":["거래처","계약","단가"],"type":"회의록",
+ "entities":["김철수 부장","A업체"],
+ "dates":[{"date":"2026-12-29","what":"계약서 수정본 발송 기한"}],
+ "sha":"3f2a…","v":1}</code></pre>
+    <div class="note">"내년", "다음 주 화요일" 같은 상대 표현은 <code>created</code>를 기준으로 절대 날짜로 바꿉니다. 그래서 작성일 자동 기록이 중요합니다. "김부장"이 "김철수 부장"이 된 것은 개체 목록에 이미 그 사람이 있었기 때문입니다.</div>
+
+    <h3>프롬프트 핵심 규칙</h3>
+    <ol>
+      <li>원문에 없는 사실은 쓰지 않는다. 모르면 비워 둔다.</li>
+      <li>요약은 한국어 2~3문장, 누가·무엇을·결정/할 일 순서로.</li>
+      <li>태그와 개체는 주어진 목록의 이름을 우선 쓴다. 새로 만들 때만 새 이름.</li>
+      <li>정해진 JSON 형식만 출력한다. 설명 문장을 붙이지 않는다.</li>
+    </ol>
+  </section>
+
+  <section id="graph">
+    <h2>지식 그래프 만들기</h2>
+    <p>지금 앱의 그래프는 노트와 노트를 <code>[[링크]]</code>로만 잇습니다. LLM 그래프는 여기에 <b>개체 노드</b>(사람, 조직, 프로젝트, 개념, 결정)와 <b>종류가 있는 관계</b>(담당, 참석, 결정 등)를 더합니다.</p>
+    <figure>
+      <svg viewBox="0 0 820 400" role="img" aria-label="지식 그래프 예시">
+        <path d="M200 110 L410 70" class="d-edge"/>
+        <path d="M200 110 L410 200" class="d-edge"/>
+        <path d="M200 110 L200 300" class="d-edge link"/>
+        <path d="M410 70 L640 110" class="d-edge"/>
+        <path d="M410 200 L640 260" class="d-edge"/>
+        <path d="M410 70 L410 200" class="d-edge"/>
+        <path d="M200 300 L410 200" class="d-edge"/>
+        <path d="M270 300 L600 265" class="d-edge"/>
+
+        <text x="305" y="83" class="g-rel">참석</text>
+        <text x="305" y="160" class="g-rel">협의 대상</text>
+        <text x="200" y="210" class="g-rel">[[링크]]</text>
+        <text x="525" y="83" class="g-rel">담당</text>
+        <text x="525" y="225" class="g-rel">관련</text>
+        <text x="410" y="140" class="g-rel">관련</text>
+        <text x="305" y="262" class="g-rel">언급</text>
+        <text x="470" y="290" class="g-rel">결정</text>
+
+        <rect x="130" y="85" width="140" height="50" rx="8" class="g-note"/>
+        <text x="200" y="106" class="g-label">1월 회의</text>
+        <text x="200" y="124" class="g-kind">노트</text>
+
+        <rect x="130" y="275" width="140" height="50" rx="8" class="g-note"/>
+        <text x="200" y="296" class="g-label">단가 정리</text>
+        <text x="200" y="314" class="g-kind">노트</text>
+
+        <circle cx="410" cy="70" r="36" class="g-ent"/>
+        <text x="410" y="68" class="g-label">김철수 부장</text>
+        <text x="410" y="84" class="g-kind">사람</text>
+
+        <circle cx="410" cy="200" r="36" class="g-ent"/>
+        <text x="410" y="198" class="g-label">A업체</text>
+        <text x="410" y="214" class="g-kind">조직</text>
+
+        <circle cx="640" cy="110" r="36" class="g-ent"/>
+        <text x="640" y="108" class="g-label">프로젝트A</text>
+        <text x="640" y="124" class="g-kind">프로젝트</text>
+
+        <circle cx="640" cy="260" r="50" class="g-ent"/>
+        <text x="640" y="258" class="g-label">단가 5% 인하</text>
+        <text x="640" y="274" class="g-kind">결정 · 12.20</text>
+
+        <text x="40" y="380" class="d-body">사각형 = 노트, 원 = LLM이 뽑은 개체, 점선 = 사람이 쓴 [[링크]], 실선 = LLM이 뽑은 관계</text>
+      </svg>
+      <figcaption>그림 2. 노트 두 개에서 만들어진 그래프 예시. 모든 실선에는 근거가 된 노트가 기록됩니다.</figcaption>
+    </figure>
+
+    <h3>두 단계로 만드는 이유</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>단계</th><th>하는 일</th><th>이유</th></tr></thead>
+      <tbody>
+        <tr><td>② 노트별 추출</td><td>노트 하나만 읽고 "개체 – 관계 – 개체"와 <b>근거 문장</b>을 뽑음</td><td>노트 하나씩이라 빠르고 싸고, 바뀐 노트만 다시 하면 됨</td></tr>
+        <tr><td>③ 개체 통합</td><td>새로 나온 이름을 기존 개체와 비교해 합치거나 새로 만듦</td><td>"김부장", "김 부장님", "김철수"가 따로 노드가 되는 것을 막음</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>관계 종류는 미리 정해 둠</h3>
+    <p>LLM에게 관계 이름을 자유롭게 짓게 하면 "담당함", "책임자", "맡음"처럼 같은 뜻이 흩어집니다. 그래서 목록 안에서만 고르게 합니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>관계</th><th>예</th></tr></thead>
+      <tbody>
+        <tr><td><code>담당</code></td><td>김철수 부장 → 프로젝트A</td></tr>
+        <tr><td><code>참석</code></td><td>김철수 부장 → 1월 회의(노트)</td></tr>
+        <tr><td><code>소속</code></td><td>사람 → 조직</td></tr>
+        <tr><td><code>결정</code></td><td>노트/회의 → 결정 사항</td></tr>
+        <tr><td><code>협의 대상</code></td><td>노트/회의 → 조직</td></tr>
+        <tr><td><code>관련</code></td><td>뚜렷한 종류가 없을 때 (남발하지 않도록 지시)</td></tr>
+        <tr><td><code>언급</code></td><td>노트 → 개체 (본문에 나오기만 함)</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>graph.json 형식</h3>
+<pre><code>{
+  "v": 1,
+  "nodes": [
+    {"id":"person:김철수", "kind":"사람", "name":"김철수 부장", "aliases":["김부장","김 부장님"], "wiki":"wiki/인물/김철수.md"},
+    {"id":"org:A업체", "kind":"조직", "name":"A업체", "aliases":["A사"]},
+    {"id":"decision:A업체-단가-2027", "kind":"결정", "name":"단가 5% 인하", "date":"2026-12-20"}
+  ],
+  "edges": [
+    {"from":"note:inbox/2026-12-20 1530.md", "to":"decision:A업체-단가-2027", "rel":"결정",
+     "origin":"llm", "confidence":0.9, "evidence":"내년부터 5% 내리는 걸로 구두 합의"},
+    {"from":"note:회의/1월 회의.md", "to":"note:단가 정리.md", "rel":"링크", "origin":"link", "confidence":1}
+  ]
+}</code></pre>
+    <ul>
+      <li><b>노트도 노드</b>입니다(<code>note:경로</code>). 그래서 지금 앱의 링크 그래프와 자연스럽게 합쳐집니다.</li>
+      <li><code>origin</code>: 사람이 쓴 <code>link</code>(확실함)와 LLM이 뽑은 <code>llm</code>을 구분해, 앱에서 다르게 그리거나 걸러 볼 수 있습니다.</li>
+      <li><code>evidence</code>: 근거 문장. 그래프의 선을 누르면 이 문장과 원본 노트를 보여 줘서, LLM이 잘못 뽑은 관계를 바로 알아볼 수 있습니다.</li>
+    </ul>
+  </section>
+
+  <section id="consistency">
+    <h2>품질과 일관성 유지</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>문제</th><th>대응</th></tr></thead>
+      <tbody>
+        <tr><td>없는 내용을 지어냄</td><td>모든 관계에 근거 문장 필수. 근거 문장이 원문에 실제로 있는지 스크립트가 확인하고, 없으면 버림</td></tr>
+        <tr><td>실행할 때마다 형식이 달라짐</td><td>JSON 형식을 고정하고 커밋 전에 형식 검사. 실패하면 그 노트만 다음에 다시 처리</td></tr>
+        <tr><td>같은 대상이 여러 이름으로 흩어짐</td><td>기존 개체·태그 목록을 입력에 넣고 재사용 지시 + ③ 개체 통합 단계</td></tr>
+        <tr><td>노트를 지우거나 고침</td><td>그 노트를 출처로 한 관계를 지우고 다시 추출. 출처가 하나도 남지 않은 개체는 삭제</td></tr>
+        <tr><td>매번 전체를 다시 처리 (비용)</td><td><code>manifest.json</code>의 sha 비교로 바뀐 노트만. 프롬프트를 바꾸면 <code>v</code>를 올려 필요할 때만 전체 재처리</td></tr>
+        <tr><td>잘못된 정리가 그대로 반영됨</td><td><code>kb/</code>는 다시 만들 수 있는 데이터라 바로 커밋, <code>wiki/</code>는 PR로 사람이 승인</td></tr>
+        <tr><td>민감한 노트가 외부로 감</td><td>속성 <code>ai: false</code>나 <code>private/</code> 폴더의 노트는 ①에서 제외</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="run">
+    <h2>실행 방식</h2>
+    <p>별도 서버 없이 <b>Claude Code</b>로 실행합니다. 처리 규칙은 노트 저장소의 <code>CLAUDE.md</code>에 적어 두고, Claude Code가 그 규칙대로 파일을 읽고 씁니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>단계</th><th>어디서</th><th>요금</th></tr></thead>
+      <tbody>
+        <tr><td>실험 (형식·프롬프트 다듬기)</td><td>내 PC에서 노트 저장소를 받아 Claude Code로 직접 실행</td><td>Claude 구독 사용량</td></tr>
+        <tr><td>자동화</td><td>노트 저장소의 GitHub Actions에서 매일 밤 <code>anthropics/claude-code-action@v1</code> 실행</td><td>구독 토큰(<code>CLAUDE_CODE_OAUTH_TOKEN</code>)이면 구독 사용량, API 키면 쓴 만큼 + Actions 실행 시간</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>CLAUDE.md 예시 (발췌)</h3>
+<pre><code># 노트 정리 규칙
+- 원본 노트(.md)는 절대 수정하지 않는다. 쓰기는 kb/ 와 wiki/ 만.
+- ai: false 속성이 있거나 private/ 아래의 노트는 읽지 않는다.
+- kb/manifest.json의 sha와 다른 노트만 처리한다.
+- 카드는 kb/notes.jsonl에 한 줄씩, 아래 형식만 쓴다: (형식 정의)
+- 관계 종류는 담당/참석/소속/결정/협의 대상/관련/언급 중에서만 고른다.
+- 모든 관계에 원문 그대로의 근거 문장(evidence)을 붙인다.
+- 개체 이름은 kb/graph.json의 name·aliases를 우선 쓴다.
+- 끝나면 node scripts/check-kb.mjs 로 형식 검사를 통과시킨다.</code></pre>
+
+    <h3>Actions 설정 개요</h3>
+<pre><code>on:
+  schedule: [{ cron: "0 17 * * *" }]   # 한국 시간 새벽 2시
+  workflow_dispatch:
+jobs:
+  kb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: "CLAUDE.md의 노트 정리 규칙대로 kb/ 와 wiki/ 를 갱신하라."
+          claude_args: "--max-turns 40"</code></pre>
+    <div class="note">Claude Code에 PR까지 맡기는 방식은 아직 시험 전입니다. 잘 안 되면 Claude Code는 파일만 갱신하고, 커밋과 PR은 다음 단계에서 <code>git</code>·<code>gh pr create</code> 명령으로 확실하게 처리합니다.</div>
+  </section>
+
+  <section id="app">
+    <h2>앱에서의 활용</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>화면</th><th>지금</th><th>LLM 카드·그래프 적용 후</th></tr></thead>
+      <tbody>
+        <tr><td>목록 카드 줄</td><td>작성일 · 링크 · 백링크 · #태그</td><td>본문 첫 줄 대신 <b>LLM 요약</b>, 태그 보강, 종류(회의록 등) 표시</td></tr>
+        <tr><td>노트 정보(ⓘ)</td><td>태그, 링크, 백링크</td><td>등장 개체, 일정·기한, 관련 노트(같은 개체를 다루는 노트)</td></tr>
+        <tr><td>그래프</td><td>노트끼리 <code>[[링크]]</code></td><td>개체 노드와 관계 이름 표시, 사람이 쓴 링크/LLM 관계 구분, 선을 누르면 근거 문장</td></tr>
+        <tr><td>검색</td><td>글자 일치 검색</td><td><b>LLM 검색</b>: 질문 → 카드·그래프로 관련 노트 찾기 → Claude가 근거 링크와 함께 답변</td></tr>
+      </tbody>
+    </table></div>
+    <p>필드 이름(<code>created</code>, <code>summary</code>, <code>tags</code>, <code>links</code>)은 지금 앱의 기본 카드(<code>src/lib/cards.ts</code>)와 맞춰 두었습니다. 앱은 <code>kb/notes.jsonl</code>에 같은 노트의 카드가 있으면 그 값을 덮어 쓰고, 없으면 지금처럼 기기에서 계산한 값을 씁니다.</p>
+    <p>이를 위해 앱에는 <b><code>kb/</code> 읽기 전용 내려받기</b>가 필요합니다. 지금 동기화(<code>src/sync/GitHubRemote.ts</code>)는 <code>.md</code> 파일만 다루기 때문입니다.</p>
+  </section>
+
+  <section id="risk">
+    <h2>비용, 개인정보, 한계</h2>
+    <ul>
+      <li><b>비용(추정)</b>: 바뀐 노트만 처리하므로 평소에는 하루 몇 분, 노트 수십 개 분량입니다. 처음 전체를 처리할 때만 노트 수에 비례해 많이 듭니다. 구독 토큰을 쓰면 별도 API 요금 없이 구독 사용량에서 차감되고, Actions 실행 시간은 비공개 저장소 무료 한도 안에서 충분합니다.</li>
+      <li><b>개인정보</b>: 처리하는 노트 내용은 Anthropic으로 전송됩니다. 보내면 안 되는 노트는 <code>ai: false</code> 또는 <code>private/</code>로 제외합니다.</li>
+      <li><b>한계</b>: LLM은 관계를 잘못 뽑거나 이름을 잘못 합칠 수 있습니다. 근거 문장, 출처 표시, 위키 승인으로 바로잡을 수 있게 설계했지만, 자동으로 100% 맞지는 않습니다.</li>
+      <li><b>규모</b>: 노트 수천 개까지는 JSON 파일과 앱의 지금 그래프 방식으로 충분합니다. 그 이상이면 벡터 검색과 그래프 그리기 방식을 바꿔야 합니다.</li>
+    </ul>
+  </section>
+
+  <section id="steps">
+    <h2>적용 순서</h2>
+    <ol>
+      <li><b>노트 쌓기</b> (지금): 빠른 메모와 작성일 자동 기록으로 재료 모으기</li>
+      <li><b>앱 준비</b>: <code>kb/</code> 읽기 전용 내려받기, 카드에 LLM 값 덮어쓰기</li>
+      <li><b>실험</b> (노트 100개쯤): PC의 Claude Code로 카드·그래프를 만들어 보고 형식과 <code>CLAUDE.md</code> 확정</li>
+      <li><b>자동화</b>: 같은 규칙을 GitHub Actions로 옮겨 매일 밤 실행</li>
+      <li><b>그래프·검색 확장</b>: 개체 노드 표시, 근거 문장 보기, LLM 검색</li>
+    </ol>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MD 노트 앱 구조와 기능</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1c1c22;
+    --muted: #6b6b76;
+    --border: #e2e2e8;
+    --soft: #f5f5f8;
+    --accent: #4f46e5;
+    --code-bg: #f1f1f5;
+    --line: #9a9aa6;
+    --tint: #efeff3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141418;
+      --fg: #e9e9ee;
+      --muted: #9a9aa6;
+      --border: #2e2e36;
+      --soft: #1c1c22;
+      --accent: #8b85ff;
+      --code-bg: #25252c;
+      --line: #6e6e7a;
+      --tint: #1f1f26;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', system-ui, sans-serif;
+    font-size: 16px;
+    line-height: 1.7;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 40px 16px 80px; }
+  h1 { font-size: 1.9rem; line-height: 1.3; margin: 0 0 6px; }
+  .byline { color: var(--muted); font-size: 0.9rem; margin-bottom: 28px; }
+  h2 {
+    font-size: 1.3rem; margin: 44px 0 12px; padding-top: 16px;
+    border-top: 1px solid var(--border);
+  }
+  p { margin: 0 0 12px; }
+  a { color: var(--accent); }
+  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 0.88em; }
+  nav.toc {
+    background: var(--soft); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 20px; margin-bottom: 8px; font-size: 0.95rem;
+  }
+  nav.toc ol { margin: 6px 0 0; padding-left: 20px; columns: 2; column-gap: 32px; }
+  @media (max-width: 600px) { nav.toc ol { columns: 1; } }
+  .table-wrap { overflow-x: auto; margin: 12px 0 16px; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+  th, td { border-bottom: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; white-space: nowrap; }
+  td code { white-space: nowrap; }
+  .tag { display: inline-block; font-size: 0.75rem; padding: 0 6px; border-radius: 6px; background: var(--soft); border: 1px solid var(--border); color: var(--muted); }
+  figure { margin: 16px 0; }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption { color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
+  ul.check { list-style: none; padding-left: 0; }
+  ul.check li::before { content: '☐'; margin-right: 8px; color: var(--muted); }
+  ol li, ul li { margin-bottom: 4px; }
+  /* 다이어그램 */
+  .d-title { font-size: 15px; font-weight: 600; fill: var(--fg); }
+  .d-name { font-size: 13px; font-weight: 600; fill: var(--fg); }
+  .d-body { font-size: 11.5px; fill: var(--muted); }
+  .d-box { fill: var(--bg); stroke: var(--line); stroke-width: 1.25; }
+  .d-layer { fill: none; stroke: var(--border); stroke-width: 1.25; }
+  .d-layer.tint { fill: var(--tint); }
+  .d-edge { fill: none; stroke: var(--line); stroke-width: 1.25; }
+  .d-arrow { fill: var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <h1>MD 노트 앱 구조와 기능</h1>
+  <div class="byline">2026-12-16 · 시제품 v0.1.0</div>
+
+  <nav class="toc" aria-label="목차">
+    <strong>목차</strong>
+    <ol>
+      <li><a href="#summary">요약</a></li>
+      <li><a href="#features">주요 기능</a></li>
+      <li><a href="#screens">화면 구성</a></li>
+      <li><a href="#architecture">전체 구조</a></li>
+      <li><a href="#code">코드 구조</a></li>
+      <li><a href="#sync">동기화 동작</a></li>
+      <li><a href="#security">데이터 저장과 보안</a></li>
+      <li><a href="#test">테스트와 배포</a></li>
+      <li><a href="#limits">한계와 다음 단계</a></li>
+    </ol>
+  </nav>
+
+  <section id="summary">
+    <h2>요약</h2>
+    <p>MD 노트는 휴대폰과 PC 브라우저에서 같은 화면으로 쓰는 마크다운 노트 웹앱(PWA)입니다. 노트는 기기 안에 저장되고, 직접 만든 GitHub 비공개 저장소에 <code>.md</code> 파일로 동기화됩니다. 별도 서버는 없습니다.</p>
+    <ul>
+      <li>앱 주소: <a href="https://alexahn0820-rgb.github.io/md-notes/">alexahn0820-rgb.github.io/md-notes</a></li>
+      <li>코드 저장소(공개): <a href="https://github.com/alexahn0820-rgb/md-notes">github.com/alexahn0820-rgb/md-notes</a></li>
+      <li>범위: 「마크다운 노트 앱 개발 계획서」의 시제품 요구사항 전체</li>
+      <li>설치: 아이폰은 Safari, 안드로이드는 Chrome에서 홈 화면에 추가</li>
+    </ul>
+  </section>
+
+  <section id="features">
+    <h2>주요 기능</h2>
+    <p>계획서의 시제품 기능 7가지를 모두 구현했고, 휴대폰 사용을 위한 편의 기능 3가지를 더했습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>기능</th><th>동작</th><th>비고</th></tr></thead>
+      <tbody>
+        <tr><td>노트 관리</td><td>생성, 수정, 삭제, 입력 후 0.5초 뒤 자동 저장</td><td>제목 칸에 <code>폴더/제목</code>을 쓰면 폴더 이동</td></tr>
+        <tr><td>편집</td><td>CodeMirror 6 마크다운 편집기, 보기(미리보기) 전환</td><td>한글 조합 중에는 외부 변경으로 덮어쓰지 않음</td></tr>
+        <tr><td>링크</td><td><code>[[제목]]</code> 클릭 시 이동, 없는 노트면 새로 만듦</td><td><code>[[</code> 입력 시 노트 제목 자동완성</td></tr>
+        <tr><td>백링크</td><td>현재 노트를 링크하는 노트 목록</td><td>노트 화면 아래 접이식 영역</td></tr>
+        <tr><td>검색</td><td>제목과 본문 전체 검색, 여러 단어는 모두 포함</td><td>제목 일치가 먼저, 한글 자모 정규화(NFC)</td></tr>
+        <tr><td>오프라인</td><td>한 번 접속 후 인터넷 없이 실행·읽기·쓰기</td><td>서비스 워커가 앱 파일을 보관</td></tr>
+        <tr><td>동기화</td><td>GitHub 비공개 저장소와 양방향 동기화</td><td>충돌 시 덮어쓰지 않고 사본 생성</td></tr>
+        <tr><td>상태 표시</td><td>로컬 전용, 대기 n, 동기화 중, 동기화됨, 오프라인, 오류</td><td>상태 버튼을 누르면 즉시 동기화</td></tr>
+        <tr><td>백업</td><td>전체 노트를 zip 파일로 내려받기</td><td>설정 화면</td></tr>
+        <tr><td>입력 도구줄 <span class="tag">추가</span></td><td>[[링크]], 제목, 목록, 할 일, 굵게, 코드 버튼</td><td>휴대폰 키보드에서 괄호 입력 대신 사용</td></tr>
+        <tr><td>뒤로가기 <span class="tag">추가</span></td><td>휴대폰 뒤로가기 버튼으로 이전 노트·목록 복귀</td><td></td></tr>
+        <tr><td>다크 모드 <span class="tag">추가</span></td><td>기기 설정을 따라 밝은/어두운 화면</td><td></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="screens">
+    <h2>화면 구성</h2>
+    <p>화면은 목록, 노트, 설정 3개입니다. 휴대폰(폭 900px 미만)에서는 한 번에 한 화면만 보이고, PC에서는 왼쪽에 목록(340px), 오른쪽에 노트나 설정이 함께 보입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>화면</th><th>위쪽 바</th><th>본문</th><th>아래쪽</th></tr></thead>
+      <tbody>
+        <tr><td>목록</td><td>앱 이름, 동기화 상태 버튼, 설정</td><td>검색창, 최근 수정순 노트 목록(제목, 폴더, 첫 줄, 시각)</td><td>+ 버튼으로 새 노트</td></tr>
+        <tr><td>노트</td><td>뒤로, 제목 입력칸, 보기/편집 전환, 삭제</td><td>입력 도구줄 + 편집기, 또는 미리보기</td><td>백링크 (접이식)</td></tr>
+        <tr><td>설정</td><td>뒤로</td><td>GitHub 연결 입력과 연결 테스트, zip 내보내기, 설치 방법</td><td>—</td></tr>
+      </tbody>
+    </table></div>
+    <p>화면 이동은 브라우저 기록에 남아서, 휴대폰의 뒤로가기 버튼이 앱 안에서 이전 화면으로 돌아갑니다. 새 노트를 만들면 제목 칸이 바로 선택되어 제목부터 입력할 수 있습니다.</p>
+  </section>
+
+  <section id="architecture">
+    <h2>전체 구조</h2>
+    <p>앱은 화면, 규칙, 어댑터 3층으로 나뉘고, 기기 밖으로 나가는 통로는 어댑터 두 개뿐입니다.</p>
+    <figure>
+      <svg viewBox="0 0 760 568" role="img" aria-label="화면은 규칙을 거치고, 저장과 동기화는 교체 가능한 어댑터 뒤에 있다">
+        <defs>
+          <marker id="arch-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path class="d-arrow" d="M0 0L10 5L0 10z"/>
+          </marker>
+        </defs>
+        <text class="d-title" x="24" y="34">화면은 규칙을 거치고, 저장과 동기화는 교체 가능한 어댑터 뒤에 있다</text>
+
+        <rect class="d-layer" x="24" y="56" width="712" height="120" rx="10"/>
+        <text class="d-name" x="40" y="80">화면 · React</text>
+        <rect class="d-box" x="40" y="92" width="158" height="68" rx="8"/>
+        <text class="d-name" x="119" y="116" text-anchor="middle">App.tsx</text>
+        <text class="d-body" x="119" y="132" text-anchor="middle">상태·자동 저장</text>
+        <text class="d-body" x="119" y="148" text-anchor="middle">동기화 일정·화면 이동</text>
+        <rect class="d-box" x="214" y="92" width="158" height="68" rx="8"/>
+        <text class="d-name" x="293" y="116" text-anchor="middle">Editor.tsx</text>
+        <text class="d-body" x="293" y="132" text-anchor="middle">CodeMirror 편집</text>
+        <text class="d-body" x="293" y="148" text-anchor="middle">[[ 자동완성</text>
+        <rect class="d-box" x="388" y="92" width="158" height="68" rx="8"/>
+        <text class="d-name" x="467" y="116" text-anchor="middle">Preview.tsx</text>
+        <text class="d-body" x="467" y="132" text-anchor="middle">미리보기</text>
+        <text class="d-body" x="467" y="148" text-anchor="middle">링크 클릭 이동</text>
+        <rect class="d-box" x="562" y="92" width="158" height="68" rx="8"/>
+        <text class="d-name" x="641" y="116" text-anchor="middle">Settings.tsx</text>
+        <text class="d-body" x="641" y="132" text-anchor="middle">GitHub 연결</text>
+        <text class="d-body" x="641" y="148" text-anchor="middle">zip 백업</text>
+
+        <rect class="d-layer" x="24" y="200" width="712" height="120" rx="10"/>
+        <text class="d-name" x="40" y="224">규칙 · 순수 로직</text>
+        <rect class="d-box" x="40" y="236" width="316" height="68" rx="8"/>
+        <text class="d-name" x="198" y="260" text-anchor="middle">lib/</text>
+        <text class="d-body" x="198" y="276" text-anchor="middle">링크·백링크, 검색, 경로</text>
+        <text class="d-body" x="198" y="292" text-anchor="middle">마크다운 변환·sanitize, zip</text>
+        <rect class="d-box" x="404" y="236" width="316" height="68" rx="8"/>
+        <text class="d-name" x="562" y="260" text-anchor="middle">SyncEngine.ts</text>
+        <text class="d-body" x="562" y="276" text-anchor="middle">3-way 비교: 받기·올리기·충돌 사본</text>
+        <text class="d-body" x="562" y="292" text-anchor="middle">원격 종류를 모름 (RemoteRepo만 사용)</text>
+
+        <rect class="d-layer tint" x="24" y="344" width="712" height="120" rx="10"/>
+        <text class="d-name" x="40" y="368">어댑터 · 출시 때 이 층만 교체</text>
+        <rect class="d-box" x="40" y="380" width="316" height="68" rx="8"/>
+        <text class="d-name" x="198" y="404" text-anchor="middle">IndexedDBStorage.ts</text>
+        <text class="d-body" x="198" y="420" text-anchor="middle">StorageAdapter 구현</text>
+        <text class="d-body" x="198" y="436" text-anchor="middle">출시: 실제 파일 시스템</text>
+        <rect class="d-box" x="404" y="380" width="316" height="68" rx="8"/>
+        <text class="d-name" x="562" y="404" text-anchor="middle">GitHubRemote.ts</text>
+        <text class="d-body" x="562" y="420" text-anchor="middle">RemoteRepo 구현 · REST API</text>
+        <text class="d-body" x="562" y="436" text-anchor="middle">출시: 정식 로그인 동기화</text>
+
+        <rect class="d-box" x="40" y="488" width="316" height="56" rx="8"/>
+        <text class="d-name" x="198" y="512" text-anchor="middle">브라우저 IndexedDB</text>
+        <text class="d-body" x="198" y="528" text-anchor="middle">notes · bases · settings</text>
+        <rect class="d-box" x="404" y="488" width="316" height="56" rx="8"/>
+        <text class="d-name" x="562" y="512" text-anchor="middle">GitHub 비공개 저장소</text>
+        <text class="d-body" x="562" y="528" text-anchor="middle">노트 .md 파일</text>
+
+        <g class="d-edge">
+          <path d="M198 176V236" marker-end="url(#arch-arrow)"/>
+          <path d="M562 176V236" marker-end="url(#arch-arrow)"/>
+          <path d="M380 176V404H358" marker-end="url(#arch-arrow)"/>
+          <path d="M404 290H392V424H358" marker-end="url(#arch-arrow)"/>
+          <path d="M562 304V380" marker-end="url(#arch-arrow)"/>
+          <path d="M198 448V488" marker-end="url(#arch-arrow)"/>
+          <path d="M562 448V488" marker-end="url(#arch-arrow)"/>
+        </g>
+        <text class="d-body" x="572" y="472">HTTPS</text>
+      </svg>
+      <figcaption>앱 구조 · 화면, 규칙, 어댑터, 저장 위치 4층</figcaption>
+    </figure>
+    <p>화면은 기기 저장소(IndexedDB)에 직접 저장하고, 동기화는 SyncEngine을 거쳐 GitHub로 갑니다. SyncEngine은 GitHub를 모르고 <code>RemoteRepo</code> 인터페이스만 쓰기 때문에, 출시 때 어댑터 층만 바꾸면 됩니다. 앱 파일 자체는 GitHub Pages에서 받고, 서비스 워커가 보관해 오프라인에서도 실행됩니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>영역</th><th>시제품 기술</th><th>출시 버전 계획</th></tr></thead>
+      <tbody>
+        <tr><td>화면</td><td>React 19, TypeScript, Vite</td><td>같은 코드 재사용</td></tr>
+        <tr><td>편집기</td><td>CodeMirror 6 (마크다운, 자동완성)</td><td>CodeMirror 6 + 실시간 미리보기</td></tr>
+        <tr><td>미리보기</td><td>marked + DOMPurify</td><td>같음</td></tr>
+        <tr><td>기기 내 저장</td><td>IndexedDB (idb)</td><td>실제 파일 시스템</td></tr>
+        <tr><td>동기화</td><td>GitHub REST API</td><td>정식 로그인과 동기화 방식</td></tr>
+        <tr><td>오프라인·설치</td><td>vite-plugin-pwa (서비스 워커, 매니페스트)</td><td>Electron, Capacitor</td></tr>
+        <tr><td>백업</td><td>fflate (zip)</td><td>같음</td></tr>
+        <tr><td>테스트</td><td>Vitest</td><td>같음</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="code">
+    <h2>코드 구조</h2>
+    <p>화면과 규칙과 저장·전송이 파일 단위로 나뉘어 있어, 출시 버전에서는 저장(<code>StorageAdapter</code>)과 동기화(<code>SyncAdapter</code>) 구현만 바꿔 끼우면 됩니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>파일</th><th>역할</th></tr></thead>
+      <tbody>
+        <tr><td><code>src/App.tsx</code></td><td>화면 전체, 상태 관리, 자동 저장·동기화 일정, 화면 이동</td></tr>
+        <tr><td><code>src/components/Editor.tsx</code></td><td>CodeMirror 편집기, <code>[[</code> 자동완성, 한글 조합 보호, 도구줄 동작</td></tr>
+        <tr><td><code>src/components/Preview.tsx</code></td><td>미리보기, 링크 클릭 처리</td></tr>
+        <tr><td><code>src/components/Settings.tsx</code></td><td>GitHub 연결 설정, 연결 테스트, 백업, 설치 안내</td></tr>
+        <tr><td><code>src/components/Icon.tsx</code></td><td>SVG 아이콘</td></tr>
+        <tr><td><code>src/storage/StorageAdapter.ts</code></td><td>기기 내 저장 인터페이스</td></tr>
+        <tr><td><code>src/storage/IndexedDBStorage.ts</code></td><td>IndexedDB 구현 (notes, bases, settings 저장소 3개)</td></tr>
+        <tr><td><code>src/storage/MemoryStorage.ts</code></td><td>테스트용 메모리 구현</td></tr>
+        <tr><td><code>src/sync/SyncAdapter.ts</code></td><td>동기화 인터페이스와 원격 저장소 인터페이스(<code>RemoteRepo</code>)</td></tr>
+        <tr><td><code>src/sync/SyncEngine.ts</code></td><td>3-way 동기화 규칙. 원격 종류와 무관</td></tr>
+        <tr><td><code>src/sync/GitHubRemote.ts</code></td><td>GitHub REST API 호출, 오류 메시지, 재시도</td></tr>
+        <tr><td><code>src/lib/links.ts</code></td><td>링크 추출, 대상 노트 찾기, 백링크</td></tr>
+        <tr><td><code>src/lib/search.ts</code></td><td>검색과 미리보기 문장</td></tr>
+        <tr><td><code>src/lib/paths.ts</code></td><td>경로 정리, 중복 이름, 충돌 사본 이름</td></tr>
+        <tr><td><code>src/lib/markdown.ts</code></td><td>마크다운 변환(marked) + 위키링크 + sanitize(DOMPurify)</td></tr>
+        <tr><td><code>src/lib/exportZip.ts</code></td><td>zip 만들기(fflate)</td></tr>
+        <tr><td><code>tests/</code></td><td>동기화 15개, 링크·검색·경로 5개 자동 테스트</td></tr>
+        <tr><td><code>vite.config.ts</code></td><td>빌드, PWA 매니페스트, 서비스 워커 설정</td></tr>
+        <tr><td><code>.github/workflows/deploy.yml</code></td><td>push 시 테스트·빌드·GitHub Pages 배포</td></tr>
+        <tr><td><code>scripts/make-icons.mjs</code></td><td>앱 아이콘 PNG 생성</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section id="sync">
+    <h2>동기화 동작</h2>
+    <p>동기화는 어떤 경우에도 노트를 덮어써서 잃지 않도록 만들었습니다. 노트마다 마지막 동기화 시점의 GitHub 파일 식별값(sha)과 내용을 기억해 두고, 이것과 비교해 어느 쪽이 바뀌었는지 판단합니다(3-way 비교).</p>
+    <p><strong>동기화 시점:</strong> 앱 시작, 앱 화면으로 복귀, 상태 버튼 누름, 편집을 멈추고 5초 후, 인터넷 재연결.</p>
+    <p><strong>순서:</strong></p>
+    <ol>
+      <li>저장 대기 중인 편집 내용을 먼저 기기에 저장합니다.</li>
+      <li>GitHub의 파일 목록을 먼저 확인합니다. 실패하면 아무것도 바꾸지 않고 멈춥니다.</li>
+      <li>노트마다 아래 표의 규칙대로 받거나 올립니다.</li>
+      <li>지금 입력 중인 노트는 건너뛰고 다음 동기화 때 처리합니다.</li>
+    </ol>
+    <div class="table-wrap"><table>
+      <thead><tr><th>상황</th><th>처리</th></tr></thead>
+      <tbody>
+        <tr><td>바뀐 쪽 없음</td><td>아무것도 안 함</td></tr>
+        <tr><td>GitHub에서만 수정</td><td>기기로 받음</td></tr>
+        <tr><td>기기에서만 수정</td><td>GitHub에 올림</td></tr>
+        <tr><td>양쪽 모두 수정 (내용 다름)</td><td>원래 이름에는 GitHub 내용을 두고, 기기 내용은 <code>제목 (충돌 YYYY-MM-DD HHmm).md</code> 사본으로 저장·업로드</td></tr>
+        <tr><td>양쪽 모두 수정 (내용 같음)</td><td>기록만 갱신</td></tr>
+        <tr><td>GitHub에서만 삭제</td><td>기기에서도 삭제</td></tr>
+        <tr><td>기기에서만 삭제</td><td>GitHub에서도 삭제</td></tr>
+        <tr><td>한쪽 삭제, 다른 쪽 수정</td><td>수정본을 살림</td></tr>
+        <tr><td>양쪽 모두 삭제</td><td>기록만 정리</td></tr>
+        <tr><td>오프라인에서 수정</td><td>기기에 보관했다가 연결되면 올림</td></tr>
+        <tr><td>기기 데이터만 사라지고 기록이 남음</td><td>GitHub를 지우지 않고 다시 받음</td></tr>
+      </tbody>
+    </table></div>
+    <p>맥이나 아이폰에서 만든 한글 파일 이름은 자모가 분리된 형태(NFD)일 수 있어, 비교 전에 같은 형태(NFC)로 맞춥니다.</p>
+  </section>
+
+  <section id="security">
+    <h2>데이터 저장과 보안</h2>
+    <p>노트는 각 기기의 브라우저 저장공간과 노트용 비공개 저장소에만 있고, 공개된 것은 앱 코드뿐입니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>데이터</th><th>저장 위치</th><th>볼 수 있는 사람</th></tr></thead>
+      <tbody>
+        <tr><td>앱 코드</td><td>공개 저장소 <code>md-notes</code>, GitHub Pages</td><td>누구나</td></tr>
+        <tr><td>노트</td><td>각 기기 브라우저의 IndexedDB (<code>notes</code>)</td><td>그 기기 사용자</td></tr>
+        <tr><td>동기화 기록 (sha, 마지막 내용)</td><td>IndexedDB (<code>bases</code>)</td><td>그 기기 사용자</td></tr>
+        <tr><td>GitHub 토큰, 저장소 설정</td><td>IndexedDB (<code>settings</code>)</td><td>그 기기 사용자</td></tr>
+        <tr><td>노트 동기화본</td><td>사용자가 만든 비공개 저장소의 <code>.md</code> 파일</td><td>저장소 소유자</td></tr>
+      </tbody>
+    </table></div>
+    <ul>
+      <li>앱 주소를 다른 사람이 열면 그 사람 브라우저에 빈 앱이 뜹니다. 노트를 모아 두는 서버는 없습니다.</li>
+      <li>토큰은 GitHub 요청 헤더에만 쓰이고 코드, 로그, 커밋에 남지 않습니다.</li>
+      <li>토큰은 노트 저장소 하나에만 Contents 읽기·쓰기 권한을 주고 만료일을 정합니다.</li>
+      <li>미리보기 HTML은 DOMPurify로 정리해서, 노트 안의 스크립트가 실행되지 않습니다.</li>
+      <li>앱 시작 시 브라우저에 저장공간 영구 보존을 요청해, 공간이 부족할 때 자동 삭제될 가능성을 줄입니다.</li>
+      <li>동기화 전에 브라우저 데이터를 지우면 그 내용은 복구할 수 없습니다. 상태가 "동기화됨"인지 확인하고, zip 백업을 함께 씁니다.</li>
+    </ul>
+  </section>
+
+  <section id="test">
+    <h2>테스트와 배포</h2>
+    <p>자동 테스트 20개와 브라우저 점검 17개가 모두 통과했고, <code>main</code>에 push하면 테스트를 거쳐 자동 배포됩니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>점검</th><th>내용</th><th>결과</th></tr></thead>
+      <tbody>
+        <tr><td>자동 테스트 (<code>npm test</code>)</td><td>동기화 15개: 왕복, 충돌 사본, 삭제·수정 조합, 오프라인, 업로드 실패, 한글 경로, 5회 반복 왕복 시 유실 0건 / 링크·검색·경로 5개</td><td>20개 통과</td></tr>
+        <tr><td>브라우저 점검 (로컬)</td><td>아이폰 화면 크기, PC와 휴대폰 두 기기로 작성 → 동기화 → 수정 → 반영, 자동완성, 백링크, 한글 검색, 충돌, 오프라인 실행</td><td>17개 통과</td></tr>
+        <tr><td>브라우저 점검 (배포 주소)</td><td>위와 같은 17개 항목</td><td>17개 통과</td></tr>
+      </tbody>
+    </table></div>
+    <p>두 브라우저 점검 모두 GitHub API는 가짜 서버로 대신했습니다. 실제 저장소·토큰 연결, 실제 휴대폰과 한글 키보드 입력은 아직 확인하지 않았습니다.</p>
+    <p><strong>배포 과정:</strong> push → GitHub Actions에서 <code>npm ci</code>, <code>npm test</code>, <code>npm run build</code> → <code>dist/</code>를 GitHub Pages에 게시. 휴대폰에 설치된 앱은 다음 실행 때 새 버전으로 자동 교체됩니다.</p>
+    <p><strong>로컬 실행:</strong> <code>npm install</code> 후 <code>npm run dev</code>. 같은 와이파이의 휴대폰에서 Network 주소로 열 수 있지만 HTTPS가 아니어서 설치와 오프라인 기능은 되지 않습니다.</p>
+  </section>
+
+  <section id="limits">
+    <h2>한계와 다음 단계</h2>
+    <p>시제품은 앱을 열어 둔 동안만 동기화되고, 계획서에서 제외한 기능은 없습니다.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>한계</th><th>이유</th></tr></thead>
+      <tbody>
+        <tr><td>백그라운드 동기화 없음</td><td>PWA 제약. 설치형 앱(Capacitor)에서 추가 개발 필요</td></tr>
+        <tr><td>이미지 첨부, 그래프 뷰, 실시간 미리보기 없음</td><td>계획서의 시제품 제외 항목</td></tr>
+        <tr><td>제목을 바꿔도 다른 노트의 <code>[[링크]]</code>는 그대로</td><td>계획서의 시제품 제외 항목</td></tr>
+        <tr><td>제목 변경은 GitHub에서 삭제 + 새 파일로 기록됨</td><td>파일 이름 변경을 별도로 추적하지 않음</td></tr>
+        <tr><td>저장소에 파일이 매우 많으면(수만 개) 목록이 잘려 동기화 중단</td><td>GitHub API 목록 크기 제한. 오류로 멈추고 노트는 건드리지 않음</td></tr>
+        <tr><td>앱 파일 크기 약 900KB (압축 300KB)</td><td>편집기·마크다운 라이브러리. 최초 1회만 내려받음</td></tr>
+      </tbody>
+    </table></div>
+    <p><strong>다음 단계</strong></p>
+    <ul class="check">
+      <li>노트용 비공개 저장소와 토큰을 만들어 실제 연결 확인</li>
+      <li>실제 휴대폰(아이폰 Safari, 안드로이드 Chrome)에서 설치와 한글 입력 확인</li>
+      <li>PC와 휴대폰 왕복으로 계획서 성공 기준 직접 확인</li>
+      <li>2주 사용 후 출시 조건(유실 0건, 14일 중 10일 사용, 분명한 장점 1개) 점검</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

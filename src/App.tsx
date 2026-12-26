@@ -7,10 +7,12 @@ import { attachmentPath, pendingAttachments, syncExtras, type KbGraph, type KbSt
 import type { EditorHandle, LinkOption } from './components/Editor';
 import type { TriageInput } from './components/Panels';
 import type { AskConfig } from './components/AskView';
+import { ActionSheet, FolderPicker, FolderTree } from './components/FolderTree';
 import { Icon } from './components/Icon';
 import { TYPE_PRESETS, type PropOptions } from './lib/props';
 import { rewriteLinks } from './lib/links';
 import { buildNoteCards, makeResolver, type AiCard, type NoteCard } from './lib/cards';
+import { FIXED_FOLDERS, buildTree, collectFolders, isInside, joinPath, planMoves, relinkMoved, toFolderPath } from './lib/folders';
 import { folderOf, isImagePath, isWikiPath, quickMemoPath, stemOf, titleOf, toNotePath, uniquePath, wikiPathOf } from './lib/paths';
 import { displayDate, newNoteContent, splitFrontmatter, updateFrontmatter, type PropValue } from './lib/frontmatter';
 import { previewLine, searchNotes } from './lib/search';
@@ -122,8 +124,17 @@ export default function App() {
   const [saved, setSaved] = useState<SavedSearch[]>([]);
   const [sort, setSort] = useState<SortMode>(() => loadPref('sort', 'updated'));
   const [folder, setFolder] = useState<string>(() => loadPref('folder', ''));
+  /** 목록 모양: 최근순 목록 또는 폴더 트리 */
+  const [listMode, setListMode] = useState<'list' | 'tree'>(() => loadPref('listMode', 'list'));
+  const [openFolders, setOpenFolders] = useState<string[]>(() => loadPref('openFolders', []));
+  /** 아직 노트가 없는 폴더 (GitHub에는 빈 폴더가 없으므로 이 기기에만 둔다) */
+  const [emptyFolders, setEmptyFolders] = useState<string[]>(() => loadPref('emptyFolders', []));
+  /** 열린 메뉴: 폴더 메뉴, 노트 메뉴, 옮길 폴더 고르기 */
+  const [sheet, setSheet] = useState<{ kind: 'folder' | 'note' | 'move'; path: string } | null>(null);
   const [switcher, setSwitcher] = useState(false);
   const [picker, setPicker] = useState<'new' | 'insert' | null>(null);
+  /** 새 노트를 만들 폴더 */
+  const [newIn, setNewIn] = useState('');
   /** 휴대폰(터치)에서 편집기에 커서가 있으면 키보드 위 도구줄을 보인다 */
   const touch = useMemo(() => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches, []);
   const [typing, setTyping] = useState(false);
@@ -174,6 +185,9 @@ export default function App() {
 
   useEffect(() => savePref('sort', sort), [sort]);
   useEffect(() => savePref('folder', folder), [folder]);
+  useEffect(() => savePref('listMode', listMode), [listMode]);
+  useEffect(() => savePref('openFolders', openFolders), [openFolders]);
+  useEffect(() => savePref('emptyFolders', emptyFolders), [emptyFolders]);
 
   // ---------- 저장소 ----------
   const reload = useCallback(async () => {
@@ -376,17 +390,16 @@ export default function App() {
   }, [cards]);
   const resolve = useMemo(() => makeResolver(paths, aliasMap), [paths, aliasMap]);
 
-  const folders = useMemo(() => {
-    const s = new Set<string>();
-    for (const p of paths) {
-      let f = folderOf(p);
-      while (f) {
-        s.add(f);
-        f = folderOf(f);
-      }
-    }
-    return [...s].sort();
-  }, [paths]);
+  const folders = useMemo(() => collectFolders(paths, emptyFolders), [paths, emptyFolders]);
+  // 노트가 들어온 폴더는 더 이상 빈 폴더로 기억하지 않는다. 사라진 폴더로 거르고 있으면 전체로 되돌린다
+  useEffect(() => {
+    if (!loaded) return;
+    setEmptyFolders((prev) => {
+      const next = prev.filter((f) => !paths.some((p) => isInside(p, f)));
+      return next.length === prev.length ? prev : next;
+    });
+    setFolder((f) => (f && !folders.includes(f) ? '' : f));
+  }, [loaded, paths, folders]);
 
   const propOptions = useMemo<PropOptions>(() => {
     const types = new Set(TYPE_PRESETS);
@@ -400,11 +413,12 @@ export default function App() {
     return { types: [...types], projects: [...projects].sort(), people: [...people].sort() };
   }, [cards]);
 
-  const inFolder = useCallback((p: string) => !folder || p.startsWith(folder + '/'), [folder]);
+  /** 목록을 거르는 폴더 (트리에서는 거르지 않는다) */
+  const filter = listMode === 'tree' ? '' : folder;
+  const inFolder = useCallback((p: string) => !filter || isInside(p, filter), [filter]);
 
-  const sortedNotes = useMemo(() => {
-    // AI 위키는 위키 화면에서 본다 (폴더로 wiki를 고르면 목록에도 보인다)
-    const list = notes.filter((n) => inFolder(n.path) && (!isWikiPath(n.path) || folder.startsWith('wiki')));
+  const allSorted = useMemo(() => {
+    const list = [...notes];
     const key = (n: Note) => {
       const c = cards.get(n.path);
       if (sort === 'title') return titleOf(n.path);
@@ -421,7 +435,18 @@ export default function App() {
       return ka < kb2 ? 1 : ka > kb2 ? -1 : 0;
     });
     return list;
-  }, [notes, cards, sort, inFolder, folder]);
+  }, [notes, cards, sort]);
+  const sortedNotes = useMemo(
+    // AI 위키는 위키 화면에서 본다 (폴더로 wiki를 고르면 목록에도 보인다)
+    () => allSorted.filter((n) => inFolder(n.path) && (!isWikiPath(n.path) || filter.startsWith('wiki'))),
+    [allSorted, inFolder, filter],
+  );
+  const tree = useMemo(() => (listMode === 'tree' ? buildTree(allSorted, folders) : null), [listMode, allSorted, folders]);
+  const openSet = useMemo(() => new Set(openFolders), [openFolders]);
+  /** 폴더와 그 상위 폴더를 트리에서 펼친다 */
+  const reveal = useCallback((f: string) => {
+    if (f) setOpenFolders((prev) => [...new Set([...prev, ...collectFolders([], [f])])]);
+  }, []);
 
   const results = useMemo(
     () => (query.trim() ? searchNotes(notes, query, cards).filter((h) => inFolder(h.note.path)) : null),
@@ -556,13 +581,14 @@ export default function App() {
   );
 
   const createNote = useCallback(
-    async (desired?: string, body = '', fullContent?: string) => {
-      const base = (desired && toNotePath(desired)) || '제목 없음.md';
+    async (desired?: string, body = '', fullContent?: string, dir = '') => {
+      const base = (desired && toNotePath(desired)) || joinPath(dir, '제목 없음.md');
       // 삭제 표시만 남은 경로는 새 노트로 덮어써도 된다 (다음 동기화 때 수정으로 처리됨)
       const path = uniquePath(base, (p) => notesByPath.has(p));
       const now = new Date();
       await storage.putNote({ path, content: fullContent ?? newNoteContent(body, now), updatedAt: now.getTime() });
       await reload();
+      reveal(folderOf(path));
       setMode('edit');
       setJustCreated(desired ? null : path);
       if (desired) setFocusBody(path);
@@ -570,7 +596,7 @@ export default function App() {
       scheduleSync(SYNC_AFTER_EDIT);
       return path;
     },
-    [notesByPath, reload, openNote, scheduleSync],
+    [notesByPath, reload, openNote, scheduleSync, reveal],
   );
 
   /** 제목을 묻지 않고 inbox/날짜 시각.md 를 만들어 바로 쓰기 시작한다 */
@@ -699,6 +725,126 @@ export default function App() {
     [notesByPath, relocate, showToast],
   );
 
+  // ---------- 폴더 ----------
+  /** 노트 여러 개를 한꺼번에 옮기고, 모든 노트의 링크가 원래 대상을 계속 가리키게 고친다 */
+  const moveNotes = useCallback(
+    async (wanted: [string, string][]) => {
+      await flushAll();
+      const live = await storage.listNotes();
+      const livePaths = live.map((n) => n.path);
+      const have = new Set(livePaths);
+      const moves = planMoves(wanted.filter(([from]) => have.has(from)), livePaths);
+      if (!moves.size) return null;
+      const before = makeResolver(livePaths, aliasMap);
+      const after = makeResolver(
+        livePaths.map((p) => moves.get(p) ?? p),
+        new Map([...aliasMap].map(([p, a]) => [moves.get(p) ?? p, a])),
+      );
+      const known = new Set((await storage.listBases()).map((b) => b.path));
+      let fixed = 0;
+      // 새 자리에 먼저 쓰고 옛 자리를 지운다 (중간에 끊겨도 내용을 잃지 않게)
+      for (const n of live) {
+        const to = moves.get(n.path);
+        const content = relinkMoved(n.content, moves, before, after);
+        if (content !== n.content) fixed++;
+        // 옮기기만 한 노트는 수정 시각을 그대로 둔다 (최근순 목록이 뒤섞이지 않게)
+        if (to || content !== n.content) await storage.putNote({ path: to ?? n.path, content, updatedAt: n.updatedAt });
+      }
+      const now = Date.now();
+      for (const n of live) {
+        if (!moves.has(n.path)) continue;
+        // 동기화를 쓰면 항상 삭제 표시를 남긴다 (지금 올리는 중인 노트가 되살아나지 않게)
+        if (settingsRef.current || known.has(n.path)) await storage.putNote({ ...n, deleted: true, updatedAt: now });
+        else await storage.removeNote(n.path);
+      }
+      await reload();
+      const at = history.state as NavState | null;
+      const to = at?.view === 'note' && at.path ? moves.get(at.path) : undefined;
+      if (to) {
+        const next: NavState = { view: 'note', path: to };
+        history.replaceState(next, '');
+        setNav(next);
+      }
+      scheduleSync(1000);
+      return { moves, fixed };
+    },
+    [flushAll, aliasMap, reload, scheduleSync],
+  );
+
+  const moveNote = useCallback(
+    async (path: string, dir: string) => {
+      const r = await moveNotes([[path, joinPath(dir, `${titleOf(path)}.md`)]]);
+      if (!r) return;
+      reveal(dir);
+      const to = r.moves.get(path)!;
+      const renamed = titleOf(to) !== titleOf(path) ? ` · 같은 이름이 있어 "${titleOf(to)}"(으)로 바꿨습니다` : '';
+      showToast(`${dir ? `"${dir}" 폴더로` : '맨 위로'} 옮겼습니다${renamed}${r.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`);
+    },
+    [moveNotes, reveal, showToast],
+  );
+
+  const createFolder = useCallback(
+    (parent: string) => {
+      const input = prompt(parent ? `"${parent}" 안에 만들 폴더 이름` : '새 폴더 이름')?.trim();
+      if (!input) return;
+      const name = toFolderPath(input);
+      if (!name) return showToast('쓸 수 없는 폴더 이름입니다');
+      const path = joinPath(parent, name);
+      if (folders.includes(path)) showToast('같은 이름의 폴더가 이미 있습니다');
+      else setEmptyFolders((prev) => [...prev, path]);
+      reveal(path);
+    },
+    [folders, reveal, showToast],
+  );
+
+  const renameFolder = useCallback(
+    async (dir: string) => {
+      const old = titleOf(dir);
+      const input = prompt('폴더 이름', old)?.trim();
+      if (!input || input === old) return;
+      const name = input.includes('/') ? null : toFolderPath(input);
+      if (!name) return showToast('쓸 수 없는 폴더 이름입니다');
+      const next = joinPath(folderOf(dir), name);
+      if (next === dir) return;
+      if (folders.includes(next) && !confirm(`"${next}" 폴더가 이미 있습니다. 두 폴더를 합칠까요?`)) return;
+      const swap = (p: string) => (p === dir || isInside(p, dir) ? next + p.slice(dir.length) : p);
+      const r = await moveNotes(paths.filter((p) => isInside(p, dir)).map((p) => [p, swap(p)]));
+      setEmptyFolders((prev) => [...new Set(prev.map(swap))]);
+      setOpenFolders((prev) => [...new Set(prev.map(swap))]);
+      setFolder(swap);
+      showToast(`폴더 이름을 "${name}"(으)로 바꿨습니다${r?.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`);
+    },
+    [folders, paths, moveNotes, showToast],
+  );
+
+  const deleteFolder = useCallback(
+    async (dir: string) => {
+      const count = paths.filter((p) => isInside(p, dir)).length;
+      if (count && !confirm(`"${dir}" 폴더를 지우고 안의 노트 ${count}개를 휴지통으로 옮길까요?`)) return;
+      await flushAll();
+      const inside = (await storage.listNotes()).filter((n) => isInside(n.path, dir));
+      if (inside.length) {
+        const now = Date.now();
+        const known = new Set((await storage.listBases()).map((b) => b.path));
+        // 휴지통에 먼저 넣고 지운다
+        const nextTrash = [...inside.map((n) => ({ path: n.path, content: n.content, deletedAt: now })), ...trash];
+        await storage.setSetting('trash', nextTrash);
+        setTrash(nextTrash);
+        for (const n of inside) {
+          if (settingsRef.current || known.has(n.path)) await storage.putNote({ ...n, deleted: true, updatedAt: now });
+          else await storage.removeNote(n.path);
+        }
+        await reload();
+        scheduleSync(1000);
+      }
+      const outside = (f: string) => f !== dir && !isInside(f, dir);
+      setEmptyFolders((prev) => prev.filter(outside));
+      setOpenFolders((prev) => prev.filter(outside));
+      showToast(inside.length ? `노트 ${inside.length}개를 휴지통으로 옮겼습니다` : `"${dir}" 폴더를 지웠습니다`);
+    },
+    [paths, flushAll, trash, reload, scheduleSync, showToast],
+  );
+
   const triage = useCallback(
     async (path: string, input: TriageInput) => {
       const name = toNotePath(input.folder ? `${input.folder}/${input.title}` : input.title);
@@ -723,7 +869,7 @@ export default function App() {
       const note = await storage.getNote(path);
       if (!note) return;
       const item: TrashItem = { path, content: note.content, deletedAt: Date.now() };
-      const nextTrash = [item, ...trash].slice(0, 300);
+      const nextTrash = [item, ...trash];
       await storage.setSetting('trash', nextTrash);
       setTrash(nextTrash);
       if (bases.has(path)) await storage.putNote({ ...note, deleted: true, updatedAt: Date.now() });
@@ -843,8 +989,8 @@ export default function App() {
       setPicker(null);
       const now = new Date();
       if (kind === 'new') {
-        if (!tpl) return void createNote();
-        const title = prompt('새 노트 제목', `${tpl.name} ${ymd(now)}`)?.trim();
+        if (!tpl) return void createNote(undefined, '', undefined, newIn);
+        const title = prompt('새 노트 제목', joinPath(newIn, `${tpl.name} ${ymd(now)}`))?.trim();
         if (!title) return;
         await createNote(title, '', contentFromTemplate(tpl, title, now));
       } else if (kind === 'insert' && current && tpl) {
@@ -854,7 +1000,7 @@ export default function App() {
         setTimeout(() => editorRef.current?.insert(r.body), 50);
       }
     },
-    [picker, current, createNote, contentOf, updateContent],
+    [picker, newIn, current, createNote, contentOf, updateContent],
   );
 
   const splitSelection = useCallback(async () => {
@@ -932,7 +1078,7 @@ export default function App() {
         const have = new Set(cur.map(key));
         const add = (t as TrashItem[]).filter((x) => x && typeof x.path === 'string' && typeof x.content === 'string' && !have.has(key(x)));
         if (add.length) {
-          const next = [...cur, ...add].sort((a, b) => b.deletedAt - a.deletedAt).slice(0, 300);
+          const next = [...cur, ...add].sort((a, b) => b.deletedAt - a.deletedAt);
           await storage.setSetting('trash', next);
           setTrash(next);
           restored += add.length;
@@ -983,6 +1129,15 @@ export default function App() {
     [saved],
   );
 
+  /** 새 노트 창. 폴더를 정하지 않으면 목록에서 고른 폴더에 만든다 */
+  const startNew = useCallback(
+    (dir = filter) => {
+      setNewIn(isWikiPath(dir + '/') ? '' : dir);
+      setPicker('new');
+    },
+    [filter],
+  );
+
   // ---------- 단축키 ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -994,7 +1149,7 @@ export default function App() {
         const k = e.key.toLowerCase();
         if (k === 'n' || e.code === 'KeyN') {
           e.preventDefault();
-          setPicker('new');
+          startNew();
         } else if (k === 'm' || e.code === 'KeyM') {
           e.preventDefault();
           void quickMemo();
@@ -1006,7 +1161,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [quickMemo, openDaily]);
+  }, [quickMemo, openDaily, startNew]);
 
   // ---------- 표시 ----------
   const previewContext = useMemo<RenderContext>(
@@ -1063,7 +1218,7 @@ export default function App() {
     const io = new IntersectionObserver(([e]) => e.isIntersecting && setListLimit((l) => l + LIST_PAGE), { rootMargin: '800px' });
     io.observe(el);
     return () => io.disconnect();
-  }, [moreToShow, listLimit]);
+  }, [moreToShow, listLimit, listMode]);
 
   const list = (
     <div className="panel list-panel">
@@ -1110,18 +1265,45 @@ export default function App() {
         ))}
       </div>
       <div className="list-filters">
-        <select value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="폴더">
-          <option value="">모든 폴더</option>
-          {folders.map((f) => (
-            <option key={f} value={f}>{f}</option>
-          ))}
-        </select>
+        <div className="seg" role="group" aria-label="목록 모양">
+          <button className={listMode === 'list' ? 'on' : ''} aria-pressed={listMode === 'list'} onClick={() => setListMode('list')}>목록</button>
+          <button className={listMode === 'tree' ? 'on' : ''} aria-pressed={listMode === 'tree'} onClick={() => setListMode('tree')}>폴더</button>
+        </div>
+        {listMode === 'list' ? (
+          <select value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="폴더">
+            <option value="">모든 폴더</option>
+            {folders.map((f) => (
+              <option key={f} value={f}>{f}</option>
+            ))}
+          </select>
+        ) : (
+          <button className="new-folder" onClick={() => createFolder('')}>+ 새 폴더</button>
+        )}
         <select value={sort} onChange={(e) => setSort(e.target.value as SortMode)} aria-label="정렬">
           <option value="updated">수정순</option>
           <option value="created">작성순</option>
           <option value="title">이름순</option>
         </select>
       </div>
+      {tree && !results ? (
+        <FolderTree
+          root={tree}
+          open={openSet}
+          onToggle={(f) => setOpenFolders((prev) => (prev.includes(f) ? prev.filter((x) => x !== f) : [...prev, f]))}
+          activePath={current?.path}
+          pinned={(p) => !!cards.get(p)?.pinned}
+          canDrag={!touch}
+          canDrop={(f) => !isWikiPath(f + '/')}
+          onOpen={(p) => {
+            setMode('edit');
+            void openNote(p, { replace: nav.view === 'note' && window.innerWidth >= 900 });
+          }}
+          onNew={startNew}
+          onFolderMenu={(path) => setSheet({ kind: 'folder', path })}
+          onNoteMenu={(path) => setSheet({ kind: 'note', path })}
+          onMove={(p, f) => void moveNote(p, f)}
+        />
+      ) : (
       <ul className="note-list">
         {listItems.slice(0, listLimit).map(({ note, snippet, terms }) => {
           const c = cards.get(note.path);
@@ -1167,10 +1349,11 @@ export default function App() {
         )}
         {results && !results.length && <li className="empty">"{query}" 검색 결과가 없습니다.</li>}
       </ul>
+      )}
       <button className="fab secondary" onClick={() => void quickMemo()} aria-label="빠른 메모" title="빠른 메모 (Alt+M)">
         <Icon name="memo" size={22} />
       </button>
-      <button className="fab" onClick={() => setPicker('new')} aria-label="새 노트" title="새 노트 (Alt+N)">
+      <button className="fab" onClick={() => startNew()} aria-label="새 노트" title="새 노트 (Alt+N)">
         <Icon name="plus" size={28} />
       </button>
     </div>
@@ -1257,7 +1440,7 @@ export default function App() {
           <button onClick={() => editorRef.current?.table('insert')}>표</button>
           <button onClick={() => setPicker('insert')}>템플릿</button>
           <button onClick={() => void splitSelection()}>새 노트로 빼기</button>
-
+          {!isWikiPath(current.path) && <button onClick={() => setSheet({ kind: 'move', path: current.path })}>폴더 이동</button>}
         </div>
       )}
       <div className="note-body">
@@ -1453,6 +1636,42 @@ export default function App() {
       noteView
     );
 
+  const sheetView = sheet && (
+    sheet.kind === 'move' ? (
+      <FolderPicker
+        path={sheet.path}
+        folders={folders.filter((f) => !isWikiPath(f + '/'))}
+        onPick={(f) => void moveNote(sheet.path, f)}
+        onClose={() => setSheet(null)}
+      />
+    ) : sheet.kind === 'note' ? (
+      <ActionSheet
+        title={titleOf(sheet.path)}
+        actions={[
+          ...(isWikiPath(sheet.path) ? [] : [{ label: '폴더로 이동', run: () => setSheet({ kind: 'move', path: sheet.path }) }]),
+          { label: '휴지통으로 옮기기', danger: true, run: () => void deleteNote(sheet.path) },
+        ]}
+        onClose={() => setSheet(null)}
+      />
+    ) : (
+      <ActionSheet
+        title={sheet.path}
+        note={FIXED_FOLDERS.has(sheet.path) ? '앱이나 AI 정리에서 쓰는 폴더라 이름을 바꿀 수 없습니다.' : undefined}
+        actions={[
+          ...(isWikiPath(sheet.path + '/')
+            ? []
+            : [
+                { label: '여기에 새 노트', run: () => startNew(sheet.path) },
+                { label: '하위 폴더 만들기', run: () => createFolder(sheet.path) },
+              ]),
+          ...(FIXED_FOLDERS.has(sheet.path) ? [] : [{ label: '이름 바꾸기', run: () => void renameFolder(sheet.path) }]),
+          { label: '폴더 삭제', danger: true, run: () => void deleteFolder(sheet.path) },
+        ]}
+        onClose={() => setSheet(null)}
+      />
+    )
+  );
+
   return (
     <div className={`app view-${nav.view}`}>
       {list}
@@ -1468,6 +1687,7 @@ export default function App() {
       )}
       {picker && <TemplatePicker templates={templates} mode={picker} onPick={(t) => void pickTemplate(t)} onClose={() => setPicker(null)} />}
       </Suspense>
+      {sheetView}
       {toast && (
         <div className="toast" onClick={() => setToast(null)}>
           {toast}
@@ -1492,8 +1712,9 @@ function TitleInput({
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (autoFocus) {
+      // 폴더는 그대로 두고 제목만 바로 쓸 수 있게 제목 부분만 고른다
       ref.current?.focus();
-      ref.current?.select();
+      ref.current?.setSelectionRange(path.lastIndexOf('/') + 1, stemOf(path).length);
     }
   }, [autoFocus]);
   const commit = async () => {

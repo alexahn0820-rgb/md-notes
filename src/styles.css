@@ -169,7 +169,34 @@ code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-si
 }
 .note-card-line .tag { color: var(--accent); }
 
+/* ---------- 폴더 트리 ---------- */
+.tree { padding-top: 2px; }
+.tree ul { list-style: none; margin: 0; padding: 0; }
+.tree.drop-root { box-shadow: inset 0 0 0 2px var(--accent); }
+.tree-row { display: flex; align-items: center; padding-right: 6px; }
+.tree-row.active { background: var(--accent-soft); }
+.tree-row.drop { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
+.tree-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 9px 4px 9px 8px; text-align: left; font-size: 0.93rem; }
+.tree-main > svg { flex: none; color: var(--accent); }
+.tree-arrow { flex: none; display: inline-flex; color: var(--muted); transition: transform 0.12s; }
+.tree-arrow.open { transform: rotate(90deg); }
+.tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-main.note .tree-name { padding-left: 22px; }
+.tree-count { flex: none; font-size: 0.75rem; color: var(--muted); }
+.tree-act { flex: none; width: 34px; height: 36px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; color: var(--muted); }
+.tree-act:active { background: var(--accent-soft); }
+.tree-more { color: var(--accent); }
+.tree-empty { padding: 8px 16px; font-size: 0.8rem; color: var(--muted); }
+@media (hover: hover) {
+  .tree-row:hover { background: var(--bg); }
+  .tree-row.active:hover, .tree-row.drop:hover, .tree-act:hover { background: var(--accent-soft); }
+}
+
 /* ---------- 목록 도구 ---------- */
+.seg { flex: none; display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); font-size: 0.85rem; }
+.seg button { padding: 6px 10px; }
+.seg button.on { background: var(--accent); color: #fff; }
+.new-folder { flex: 1; min-width: 0; font-size: 0.85rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--accent); }
 .nav-chips {
   flex: none; display: flex; gap: 6px; padding: 2px 12px 6px; overflow-x: auto; scrollbar-width: none;
 }

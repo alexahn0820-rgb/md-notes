@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { extractLinks, findBacklinks, resolveLink } from '../src/lib/links';
 import { searchNotes } from '../src/lib/search';
 import { quickMemoPath, toNotePath } from '../src/lib/paths';
+import { buildTree, collectFolders, planMoves, relinkMoved, toFolderPath } from '../src/lib/folders';
 import { displayDate, localIso, newNoteContent, parseList, splitFrontmatter, updateFrontmatter, withCreated } from '../src/lib/frontmatter';
 import { rewriteLinks } from '../src/lib/links';
 import { makeResolver } from '../src/lib/cards';
@@ -57,6 +58,51 @@ describe('경로', () => {
     expect(toNotePath('a:b?')).toBe('ab.md');
     expect(toNotePath('  ')).toBeNull();
     expect(toNotePath('.git/x')).toBeNull();
+  });
+});
+
+describe('폴더', () => {
+  it('상위 폴더와 빈 폴더까지 모은다', () => {
+    expect(collectFolders(['a/b/x.md', 'y.md'], ['c/d'])).toEqual(['a', 'a/b', 'c', 'c/d']);
+  });
+  it('폴더 이름을 안전하게 바꾼다', () => {
+    expect(toFolderPath(' 업무 / 회의? ')).toBe('업무/회의');
+    expect(toFolderPath('.git')).toBeNull();
+  });
+  it('트리는 하위 폴더까지 노트 수를 세고 노트 순서를 지킨다', () => {
+    const t = buildTree([note('a/2.md', ''), note('a/b/x.md', ''), note('a/1.md', ''), note('r.md', '')], ['a', 'a/b', '빈']);
+    expect(t.count).toBe(4);
+    expect(t.folders.map((f) => [f.path, f.count]).sort()).toEqual([['a', 3], ['빈', 0]]);
+    const a = t.folders.find((f) => f.path === 'a')!;
+    expect(a.notes.map((n) => n.path)).toEqual(['a/2.md', 'a/1.md']);
+    expect(a.folders[0].path).toBe('a/b');
+  });
+  it('옮길 자리에 같은 이름이 있으면 번호를 붙이고 덮어쓰지 않는다', () => {
+    const m = planMoves([['a/x.md', 'b/x.md'], ['c/x.md', 'b/x.md'], ['b/y.md', 'b/y.md']], ['a/x.md', 'c/x.md', 'b/x.md', 'b/y.md']);
+    expect([...m]).toEqual([['a/x.md', 'b/x 2.md'], ['c/x.md', 'b/x 3.md']]);
+  });
+
+  const move = (content: string, paths: string[], moves: Map<string, string>, aliases = new Map<string, string[]>()) =>
+    relinkMoved(
+      content,
+      moves,
+      makeResolver(paths, aliases),
+      makeResolver(paths.map((p) => moves.get(p) ?? p), new Map([...aliases].map(([p, a]) => [moves.get(p) ?? p, a]))),
+    );
+  it('경로로 건 링크만 고치고 제목·별칭·이미지 링크는 둔다', () => {
+    const moves = new Map([['업무/회의.md', '일/회의.md']]);
+    expect(
+      move('[[업무/회의#결정|그 회의]] ![[업무/회의]] [[회의]] [[주간]] ![[attachments/a.png]] [[없음]]', ['업무/회의.md', 'z.md'], moves, new Map([['업무/회의.md', ['주간']]])),
+    ).toBe('[[일/회의#결정|그 회의]] ![[일/회의]] [[회의]] [[주간]] ![[attachments/a.png]] [[없음]]');
+  });
+  it('옮긴 뒤 짧은 링크가 다른 노트를 가리키게 되면 전체 경로로 고친다', () => {
+    // [[회의]]는 경로가 짧은 a/회의를 가리켰는데, 깊은 폴더로 옮기면 bb/회의로 바뀌어 버린다
+    const moves = new Map([['a/회의.md', '보관/2026/회의.md']]);
+    expect(move('[[회의]] [[bb/회의]]', ['a/회의.md', 'bb/회의.md'], moves)).toBe('[[보관/2026/회의]] [[bb/회의]]');
+  });
+  it('옮기지 않은 노트로 가는 링크도 지킨다', () => {
+    const moves = new Map([['보관/2026/회의.md', '회의.md']]);
+    expect(move('[[회의]]', ['a/회의.md', '보관/2026/회의.md'], moves)).toBe('[[a/회의]]');
   });
 });
 

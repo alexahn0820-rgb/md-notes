@@ -7,8 +7,8 @@ import { splitFrontmatter } from './frontmatter';
 const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
-export const isImagePath = (p: string) => IMAGE_EXT.test(p.split(/[?#]/)[0]);
+import { isImagePath } from './paths';
+export { isImagePath };
 
 export interface RenderContext {
   /** [[링크]] 대상이 있는지 */

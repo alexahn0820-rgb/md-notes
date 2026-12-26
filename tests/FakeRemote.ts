@@ -1,4 +1,4 @@
-import type { RemoteRepo } from '../src/sync/SyncAdapter';
+import { StaleError, type RemoteRepo } from '../src/sync/SyncAdapter';
 
 /** 메모리 속 가짜 GitHub 저장소 */
 export class FakeRemote implements RemoteRepo {
@@ -41,5 +41,44 @@ export class FakeRemote implements RemoteRepo {
     const cur = this.files.get(path);
     if (!cur || cur.sha !== sha) throw new Error('sha mismatch');
     this.files.delete(path);
+  }
+}
+
+/** 커밋 하나로 올리는 가짜 저장소 (GitHubRemote.commit과 같은 규칙) */
+export class FakeBatchRemote extends FakeRemote {
+  commits: string[] = [];
+  /** 다음 commit 직전에 실행 (다른 기기가 끼어든 상황) */
+  beforeCommit?: () => void;
+  private listedVersion = -1;
+  private version = 0;
+
+  override set(path: string, content: string) {
+    super.set(path, content);
+    this.version++;
+  }
+  override async list() {
+    const m = await super.list();
+    this.listedVersion = this.version;
+    return m;
+  }
+  async commit(changes: import('../src/sync/SyncAdapter').RemoteChange[], message: string) {
+    if (this.offline) throw new Error('offline');
+    this.beforeCommit?.();
+    this.beforeCommit = undefined;
+    if (this.failWrites) throw new Error('write failed');
+    if (this.version !== this.listedVersion) throw new StaleError();
+    const shas = new Map<string, string>();
+    for (const c of changes) {
+      if (c.delete) {
+        this.files.delete(c.path);
+        this.version++;
+      } else {
+        this.set(c.path, c.content ?? `<${c.bytes?.length} bytes>`);
+        shas.set(c.path, this.files.get(c.path)!.sha);
+      }
+    }
+    this.commits.push(message);
+    this.listedVersion = this.version;
+    return shas;
   }
 }

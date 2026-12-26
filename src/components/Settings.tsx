@@ -7,7 +7,7 @@ interface Props {
   settings: GitHubSettings | null;
   noteCount: number;
   onSave: (s: GitHubSettings | null) => Promise<void>;
-  onExport: () => void;
+  onExport: () => void | Promise<void>;
   /** 결과 메시지를 돌려준다 */
   onImport: (file: File) => Promise<string>;
   /** AI 카드 상태 (kb/notes.jsonl) */
@@ -137,12 +137,13 @@ export function Settings({ settings, noteCount, onSave, onExport, onImport, kbIn
         <section>
           <h2>백업</h2>
           <p className="muted small">
-            전체 노트 {noteCount}개를 zip 파일로 내려받거나, zip 파일 안의 <code>.md</code> 파일을 노트로 불러옵니다.
+            노트 {noteCount}개와 이미지, 휴지통, 저장한 검색을 zip 파일 하나로 내려받습니다. GitHub 토큰은 넣지 않습니다.
+            불러오기는 이 백업이나 다른 앱의 zip에서 <code>.md</code> 파일과 이미지를 가져옵니다.
             이름이 같은 노트가 있으면 덮어쓰지 않고 "(가져옴)"을 붙여 따로 저장합니다.
           </p>
           <div className="row">
-            <button className="btn" onClick={onExport} disabled={!noteCount}>
-              zip으로 내보내기
+            <button className="btn" onClick={() => void onExport()} disabled={!noteCount}>
+              전체 백업 내려받기
             </button>
             <button className="btn" onClick={() => fileRef.current?.click()} disabled={importing}>
               {importing ? '불러오는 중…' : 'zip 불러오기'}

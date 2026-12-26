@@ -1,5 +1,5 @@
 import type { GitHubSettings } from '../types';
-import type { RemoteRepo } from './SyncAdapter';
+import { StaleError, type RemoteChange, type RemoteRepo } from './SyncAdapter';
 
 const API = 'https://api.github.com';
 
@@ -29,6 +29,19 @@ function b64decode(b64: string): string {
 }
 
 const encodePath = (p: string) => p.split('/').map(encodeURIComponent).join('/');
+
+/** git이 파일 내용으로 계산하는 sha (blob) */
+export async function gitBlobSha(bytes: Uint8Array): Promise<string> {
+  const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
+  const all = new Uint8Array(head.length + bytes.length);
+  all.set(head);
+  all.set(bytes, head.length);
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-1', all));
+  return [...d].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** 이보다 큰 노트는 트리 요청에 직접 넣지 않고 먼저 따로 올린다 */
+const INLINE_MAX = 200_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** GitHub REST API로 저장소의 .md 파일을 읽고 쓴다. 토큰은 요청 헤더에만 쓰고 기록하지 않는다 */
@@ -45,6 +58,8 @@ const isHidden = (p: string) => p.split('/').some((s) => s.startsWith('.'));
 export class GitHubRemote implements RemoteRepo {
   private branch: string | undefined;
   private empty = false;
+  /** list() 때 본 브랜치 끝 커밋과 그 트리. commit()은 여기에 이어서만 올린다 */
+  private head: { commit: string; tree: string } | undefined;
   /** list() 때 함께 받은 .md 아닌 파일 (첨부, kb/) 경로 → sha */
   others = new Map<string, string>();
 
@@ -96,24 +111,92 @@ export class GitHubRemote implements RemoteRepo {
 
   async list(): Promise<Map<string, string>> {
     await this.ensureBranch();
-
-    const res = await this.req('GET', `${this.repoUrl()}/git/trees/${encodeURIComponent(this.branch!)}?recursive=1`);
     const out = new Map<string, string>();
-    if (res.status === 409) {
+    this.others.clear();
+    this.head = undefined;
+
+    const refRes = await this.req('GET', `${this.repoUrl()}/git/ref/heads/${encodePath(this.branch!)}`);
+    if (refRes.status === 409) {
       // 빈 저장소
       this.empty = true;
       return out;
     }
+    if (!refRes.ok) await this.fail(refRes, '브랜치 확인');
+    const commit = (await refRes.json()).object.sha as string;
+
+    const res = await this.req('GET', `${this.repoUrl()}/git/trees/${commit}?recursive=1`);
     if (!res.ok) await this.fail(res, '파일 목록');
     const data = await res.json();
     if (data.truncated) throw new GitHubError('저장소 파일이 너무 많아 목록이 잘렸습니다', 0);
-    this.others.clear();
+    this.empty = false;
+    this.head = { commit, tree: data.sha as string };
     for (const item of data.tree as { path: string; type: string; sha: string }[]) {
       if (item.type !== 'blob' || isHidden(item.path)) continue;
       if (item.path.toLowerCase().endsWith('.md')) out.set(item.path, item.sha);
       else this.others.set(item.path, item.sha);
     }
     return out;
+  }
+
+  /**
+   * 변경 전체를 커밋 하나로 올린다.
+   * list() 때 본 커밋에 이어 붙이고, 그 사이 다른 기기가 올렸으면(fast-forward 불가) 아무것도 바꾸지 않고 StaleError.
+   */
+  async commit(changes: RemoteChange[], message: string): Promise<Map<string, string>> {
+    const shas = new Map<string, string>();
+    if (!changes.length) return shas;
+    if (this.empty || !this.head) {
+      // 빈 저장소에는 트리를 만들 수 없어서 하나씩 올린다 (처음 한 번만)
+      if (!this.empty) throw new GitHubError('동기화 순서 오류: 목록을 먼저 확인해야 합니다', 0);
+      for (const c of changes) {
+        if (c.delete) continue;
+        if (c.bytes) {
+          await this.writeFile(c.path, c.bytes);
+          shas.set(c.path, await gitBlobSha(c.bytes));
+        } else shas.set(c.path, await this.write(c.path, c.content ?? ''));
+      }
+      return shas;
+    }
+
+    const tree: Record<string, unknown>[] = [];
+    for (const c of changes) {
+      if (c.delete) {
+        tree.push({ path: c.path, mode: '100644', type: 'blob', sha: null });
+        continue;
+      }
+      const bytes = c.bytes ?? new TextEncoder().encode(c.content ?? '');
+      if (!c.bytes && bytes.length <= INLINE_MAX) {
+        tree.push({ path: c.path, mode: '100644', type: 'blob', content: c.content ?? '' });
+        shas.set(c.path, await gitBlobSha(bytes));
+        continue;
+      }
+      const res = await this.req('POST', `${this.repoUrl()}/git/blobs`, { content: b64bytes(bytes), encoding: 'base64' });
+      if (!res.ok) await this.fail(res, `업로드 ${c.path}`);
+      const sha = (await res.json()).sha as string;
+      tree.push({ path: c.path, mode: '100644', type: 'blob', sha });
+      shas.set(c.path, sha);
+    }
+
+    const treeRes = await this.req('POST', `${this.repoUrl()}/git/trees`, { base_tree: this.head.tree, tree });
+    if (!treeRes.ok) await this.fail(treeRes, '업로드 준비');
+    const newTree = (await treeRes.json()).sha as string;
+
+    const commitRes = await this.req('POST', `${this.repoUrl()}/git/commits`, {
+      message,
+      tree: newTree,
+      parents: [this.head.commit],
+    });
+    if (!commitRes.ok) await this.fail(commitRes, '커밋 만들기');
+    const newCommit = (await commitRes.json()).sha as string;
+
+    const refRes = await this.req('PATCH', `${this.repoUrl()}/git/refs/heads/${encodePath(this.branch!)}`, {
+      sha: newCommit,
+      force: false,
+    });
+    if (refRes.status === 422 || refRes.status === 409) throw new StaleError();
+    if (!refRes.ok) await this.fail(refRes, '커밋 올리기');
+    this.head = { commit: newCommit, tree: newTree };
+    return shas;
   }
 
   private async ensureBranch() {

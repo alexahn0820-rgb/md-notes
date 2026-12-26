@@ -20,6 +20,8 @@ import { buildGraph, layoutGraph } from '../src/lib/graph';
 import { strToU8, zipSync } from 'fflate';
 import { buildZip } from '../src/lib/exportZip';
 import { planZipImport } from '../src/lib/importZip';
+import { merge3 } from '../src/lib/merge';
+import { gitBlobSha } from '../src/sync/GitHubRemote';
 
 const note = (path: string, content: string) => ({ path, content, updatedAt: 0 });
 
@@ -469,5 +471,64 @@ describe('목록 미리보기 글자', () => {
     expect(previewLine('[[김철수 부장|김부장]]이 **단가** 얘기 [[폴더/노트#제목]] ![[attachments/a.png]]')).toBe('김부장이 단가 얘기 노트 (첨부)');
     expect(previewLine('- [ ] 할 일 `코드`')).toBe('할 일 코드');
     expect(previewLine('> [!tip] 참고')).toBe('참고');
+  });
+});
+
+describe('3-way 병합', () => {
+  it('서로 다른 곳을 고치면 합친다', () => {
+    expect(merge3('a\nb\nc\nd', 'A\nb\nc\nd', 'a\nb\nc\nD')).toBe('A\nb\nc\nD');
+  });
+  it('한쪽은 줄 추가, 한쪽은 다른 곳 삭제', () => {
+    expect(merge3('a\nb\nc', 'a\nnew\nb\nc', 'a\nb')).toBe('a\nnew\nb');
+  });
+  it('같은 수정은 한 번만', () => {
+    expect(merge3('a\nb\nc\nd', 'a\nB\nc\nD', 'a\nB\nc\nd')).toBe('a\nB\nc\nD');
+  });
+  it('같은 자리를 다르게 고치면 null', () => {
+    expect(merge3('a\nb\nc', 'a\nX\nc', 'a\nY\nc')).toBeNull();
+  });
+  it('양쪽이 끝에 각각 덧붙이면 null (순서를 정할 수 없음)', () => {
+    expect(merge3('a', 'a\n폰', 'a\nPC')).toBeNull();
+  });
+  it('속성(frontmatter)과 본문을 따로 고친 경우', () => {
+    const base = '---\nstatus: 진행\n---\n# 제목\n본문';
+    expect(merge3(base, base.replace('진행', '완료'), base + '\n추가')).toBe('---\nstatus: 완료\n---\n# 제목\n본문\n추가');
+  });
+  it('git blob sha를 git과 같게 계산한다', async () => {
+    expect(await gitBlobSha(new Uint8Array())).toBe('e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
+    expect(await gitBlobSha(new TextEncoder().encode('hello\n'))).toBe('ce013625030ba8dba906f756967f9e9ca394464a');
+  });
+});
+
+describe('3-way 병합 (붙은 줄)', () => {
+  it('바로 붙은 두 줄을 양쪽에서 고치면 git처럼 충돌로 본다', () => {
+    expect(merge3('x\ny', 'x PC\ny', 'x\ny 폰')).toBeNull();
+  });
+});
+
+describe('전체 백업', () => {
+  it('노트·이미지·앱 데이터를 넣고 그대로 되살린다', async () => {
+    const { buildBackup } = await import('../src/lib/exportZip');
+    const zip = buildBackup({
+      notes: [note('a.md', '# A'), note('폴더/b.md', 'B')],
+      files: [{ path: 'attachments/p.png', bytes: new Uint8Array([137, 80, 78, 71]) }],
+      data: { trash: [{ path: 'old.md', content: '옛', deletedAt: 1 }], savedSearches: [{ name: '할 일', query: 'has:task' }] },
+    });
+    const plan = planZipImport(zip, new Map([['a.md', '# A']]), new Set());
+    expect(plan.notes.map((n) => n.path)).toEqual(['폴더/b.md']);
+    expect(plan.duplicates).toBe(1);
+    expect(plan.files.map((f) => [f.path, [...f.bytes]])).toEqual([['attachments/p.png', [137, 80, 78, 71]]]);
+    expect(plan.data.trash).toEqual([{ path: 'old.md', content: '옛', deletedAt: 1 }]);
+    expect(plan.data.savedSearches).toEqual([{ name: '할 일', query: 'has:task' }]);
+    expect(plan.data.backup).toMatchObject({ app: 'MD 노트', notes: 2, files: 1 });
+    expect(plan.skipped).toBe(0);
+    // 이미 있는 이미지는 건너뛴다
+    expect(planZipImport(zip, new Map(), new Set(['attachments/p.png'])).files).toEqual([]);
+  });
+  it('백업에 GitHub 설정을 넣지 않는다', async () => {
+    const { buildBackup } = await import('../src/lib/exportZip');
+    const zip = buildBackup({ notes: [note('a.md', 'x')], data: { trash: [] } });
+    const names = Object.keys((await import('fflate')).unzipSync(zip));
+    expect(names.sort()).toEqual(['.md-notes/backup.json', '.md-notes/trash.json', 'a.md']);
   });
 });

@@ -1,5 +1,8 @@
 import { strFromU8, unzipSync } from 'fflate';
 import { stemOf, toNotePath, uniquePath } from './paths';
+import { BACKUP_DIR } from './exportZip';
+
+const ATTACHMENT = /^attachments\/[^/]+\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 
 export interface ImportPlan {
   /** 새로 저장할 노트 (경로가 겹치면 이미 새 이름으로 바뀐 상태) */
@@ -10,6 +13,10 @@ export interface ImportPlan {
   duplicates: number;
   /** .md가 아니거나 쓸 수 없는 이름이라 건너뛴 파일 수 */
   skipped: number;
+  /** 되살릴 첨부 (이미 있는 경로는 뺀 상태) */
+  files: { path: string; bytes: Uint8Array }[];
+  /** MD 노트 백업의 앱 데이터 (.md-notes/이름.json) */
+  data: Record<string, unknown>;
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
@@ -39,16 +46,34 @@ function isIgnored(name: string): boolean {
  * zip 파일 안의 .md 파일을 노트로 바꾼다. 기존 노트는 절대 덮어쓰지 않는다.
  * @param existing 지금 있는 (삭제되지 않은) 노트의 경로와 내용
  */
-export function planZipImport(data: Uint8Array, existing: Map<string, string>): ImportPlan {
+export function planZipImport(
+  data: Uint8Array,
+  existing: Map<string, string>,
+  existingFiles: Set<string> = new Set(),
+): ImportPlan {
   const files = unzipSync(data, {
     filter: (f) => !f.name.endsWith('/'),
     filenameDecoder: decodeName,
   });
 
   const taken = new Set(existing.keys());
-  const plan: ImportPlan = { notes: [], renamed: 0, duplicates: 0, skipped: 0 };
+  const plan: ImportPlan = { notes: [], renamed: 0, duplicates: 0, skipped: 0, files: [], data: {} };
 
-  for (const [name, bytes] of Object.entries(files).sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [rawName, bytes] of Object.entries(files).sort(([a], [b]) => a.localeCompare(b))) {
+    const name = rawName.replace(/\\/g, '/');
+    const meta = new RegExp(`^${BACKUP_DIR}/([a-zA-Z-]+)\\.json$`).exec(name);
+    if (meta) {
+      try {
+        plan.data[meta[1]] = JSON.parse(strFromU8(bytes));
+      } catch {
+        plan.skipped++;
+      }
+      continue;
+    }
+    if (ATTACHMENT.test(name)) {
+      if (!existingFiles.has(name)) plan.files.push({ path: name, bytes });
+      continue;
+    }
     const path = /\.md$/i.test(name) && !isIgnored(name) ? toNotePath(name.replace(/\\/g, '/')) : null;
     if (!path) {
       plan.skipped++;

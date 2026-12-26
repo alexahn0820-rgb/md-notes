@@ -1,5 +1,6 @@
 import type { StorageAdapter } from '../storage/StorageAdapter';
 import type { AiCard } from '../lib/cards';
+import type { ExtraChanges } from './SyncEngine';
 
 /** 노트 외 파일을 다루는 원격 연산 (GitHubRemote가 구현) */
 export interface ExtraRemote {
@@ -32,15 +33,32 @@ export function parseJsonl(text: string): AiCard[] {
   return out;
 }
 
+/** 아직 안 올린 첨부를 노트와 같은 커밋에 넣는다 (원격에 이미 있으면 올린 것으로 표시만) */
+export async function pendingAttachments(storage: StorageAdapter, others: Map<string, string>): Promise<ExtraChanges | null> {
+  const files = (await storage.listFiles()).filter((f) => !f.uploaded);
+  if (!files.length) return null;
+  const changes = [];
+  for (const f of files) {
+    if (others.has(f.path)) continue;
+    changes.push({ path: f.path, bytes: new Uint8Array(await f.data.arrayBuffer()) });
+  }
+  return {
+    changes,
+    onCommitted: async () => {
+      for (const f of files) await storage.putFile({ ...f, uploaded: true });
+    },
+  };
+}
+
 /**
  * 노트 동기화 뒤에 실행:
  * 1) 아직 안 올린 첨부 파일 올리기
  * 2) kb/notes.jsonl 이 바뀌었으면 내려받기 (앱은 읽기만 한다)
  */
-export async function syncExtras(storage: StorageAdapter, remote: ExtraRemote) {
+export async function syncExtras(storage: StorageAdapter, remote: ExtraRemote, opts: { upload?: boolean } = {}) {
   const errors: { path: string; message: string }[] = [];
   let uploaded = 0;
-  for (const f of await storage.listFiles()) {
+  for (const f of opts.upload === false ? [] : await storage.listFiles()) {
     if (f.uploaded) continue;
     try {
       if (!remote.others.has(f.path)) {

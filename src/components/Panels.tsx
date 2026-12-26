@@ -8,7 +8,7 @@ import { extractTasks, taskLabel, type Task } from '../lib/tasks';
 import { tagCounts } from '../lib/tags';
 import type { Template } from '../lib/templates';
 import { Icon } from './Icon';
-import { TYPE_PRESETS } from './InfoPanel';
+import { TYPE_PRESETS } from '../lib/props';
 
 function PanelHead({ title, onBack, right }: { title: string; onBack: () => void; right?: React.ReactNode }) {
   return (

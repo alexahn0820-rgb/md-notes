@@ -53,3 +53,7 @@ export function conflictPath(path: string, date: Date, exists: (p: string) => bo
   const d = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}${pad(date.getMinutes())}`;
   return uniquePath(`${stemOf(path)} (충돌 ${d}).md`, exists);
 }
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
+/** 이미지 첨부 경로인지 */
+export const isImagePath = (p: string) => IMAGE_EXT.test(p.split(/[?#]/)[0]);

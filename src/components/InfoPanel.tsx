@@ -8,14 +8,10 @@ import type { Revision } from '../sync/GitHubRemote';
 import type { RenderContext } from '../lib/markdown';
 import { Preview } from './Preview';
 
-export const TYPE_PRESETS = ['메모', '회의록', '아이디어', '할 일', '일지', '자료'];
+import { TYPE_PRESETS, type PropOptions } from '../lib/props';
+export { TYPE_PRESETS, type PropOptions };
 export const STATUS_PRESETS = ['진행', '대기', '완료', '보류'];
 
-export interface PropOptions {
-  types: string[];
-  projects: string[];
-  people: string[];
-}
 
 interface Props {
   card: NoteCard;

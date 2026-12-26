@@ -1,28 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GitHubSettings, Note, SyncBase, TrashItem } from './types';
 import { IndexedDBStorage } from './storage/IndexedDBStorage';
 import { SyncEngine } from './sync/SyncEngine';
 import { GitHubRemote } from './sync/GitHubRemote';
-import { attachmentPath, syncExtras, type KbState } from './sync/extras';
-import { Editor, type EditorHandle, type LinkOption } from './components/Editor';
-import { Preview } from './components/Preview';
-import { Settings } from './components/Settings';
+import { attachmentPath, pendingAttachments, syncExtras, type KbState } from './sync/extras';
+import type { EditorHandle, LinkOption } from './components/Editor';
+import type { TriageInput } from './components/Panels';
 import { Icon } from './components/Icon';
-import { GraphView } from './components/GraphView';
-import { InfoPanel, TYPE_PRESETS, type PropOptions } from './components/InfoPanel';
-import { InboxView, QuickSwitcher, TagsView, TasksView, TemplatePicker, TrashView, type TriageInput } from './components/Panels';
+import { TYPE_PRESETS, type PropOptions } from './lib/props';
 import { rewriteLinks } from './lib/links';
 import { buildNoteCards, makeResolver, type AiCard, type NoteCard } from './lib/cards';
-import { folderOf, quickMemoPath, stemOf, titleOf, toNotePath, uniquePath } from './lib/paths';
+import { folderOf, isImagePath, quickMemoPath, stemOf, titleOf, toNotePath, uniquePath } from './lib/paths';
 import { displayDate, newNoteContent, splitFrontmatter, updateFrontmatter, type PropValue } from './lib/frontmatter';
 import { previewLine, searchNotes } from './lib/search';
-import { exportZip } from './lib/exportZip';
-import { planZipImport } from './lib/importZip';
 import { findMentions, linkMentions, type MentionTerm } from './lib/mentions';
 import { extractTasks, toggleTaskLine } from './lib/tasks';
 import { extractHeadings } from './lib/outline';
 import { renameTag } from './lib/tags';
-import { isImagePath, type RenderContext } from './lib/markdown';
+import type { RenderContext } from './lib/markdown';
 import {
   DAILY_TEMPLATE,
   contentFromTemplate,
@@ -35,9 +30,26 @@ import {
   type Template,
 } from './lib/templates';
 
+// 목록 화면에 필요 없는 큰 부분은 처음 쓸 때 받는다 (설치된 앱은 미리 받아 두므로 오프라인에서도 열린다)
+const loadEditor = () => import('./components/Editor');
+const loadPanels = () => import('./components/Panels');
+const Editor = lazy(() => loadEditor().then((m) => ({ default: m.Editor })));
+const Preview = lazy(() => import('./components/Preview').then((m) => ({ default: m.Preview })));
+const InfoPanel = lazy(() => import('./components/InfoPanel').then((m) => ({ default: m.InfoPanel })));
+const GraphView = lazy(() => import('./components/GraphView').then((m) => ({ default: m.GraphView })));
+const Settings = lazy(() => import('./components/Settings').then((m) => ({ default: m.Settings })));
+const InboxView = lazy(() => loadPanels().then((m) => ({ default: m.InboxView })));
+const TasksView = lazy(() => loadPanels().then((m) => ({ default: m.TasksView })));
+const TagsView = lazy(() => loadPanels().then((m) => ({ default: m.TagsView })));
+const TrashView = lazy(() => loadPanels().then((m) => ({ default: m.TrashView })));
+const QuickSwitcher = lazy(() => loadPanels().then((m) => ({ default: m.QuickSwitcher })));
+const TemplatePicker = lazy(() => loadPanels().then((m) => ({ default: m.TemplatePicker })));
+
 const storage = new IndexedDBStorage();
 const SAVE_DELAY = 500;
 const SYNC_AFTER_EDIT = 5000;
+/** 앱을 켜 두는 동안 다른 기기의 변경을 받아 오는 간격 */
+const SYNC_INTERVAL = 3 * 60_000;
 const TRASH_DAYS = 30;
 
 type View = 'list' | 'note' | 'graph' | 'settings' | 'inbox' | 'tasks' | 'tags' | 'trash';
@@ -146,9 +158,13 @@ export default function App() {
   const syncing = useRef(false);
   const again = useRef(false);
   const syncTimer = useRef<number | undefined>(undefined);
+  /** 다른 기기와 동시에 올려 취소된 뒤 곧바로 다시 시도한 횟수 */
+  const staleRetry = useRef(0);
+  const lastSync = useRef(0);
 
   const runSync = useCallback(async () => {
     clearTimeout(syncTimer.current);
+    syncTimer.current = undefined;
     const cfg = settingsRef.current;
     if (!cfg) return;
     if (syncing.current) {
@@ -164,15 +180,27 @@ export default function App() {
     try {
       await flushAll();
       const remote = new GitHubRemote(cfg);
+      // 노트와 첨부를 커밋 하나로 올린다
       const engine = new SyncEngine(storage, remote, {
         shouldSkip: (p) => pending.current.has(p),
+        extra: () => pendingAttachments(storage, remote.others),
       });
       const r = await engine.sync();
-      // 첨부 올리기, AI 카드(kb/notes.jsonl) 받기
-      const x = await syncExtras(storage, remote);
+      // AI 카드(kb/notes.jsonl) 받기
+      const x = await syncExtras(storage, remote, { upload: false });
       if (x.kbChanged) setKb((await storage.getSetting<KbState>('kb')) ?? null);
       await reload();
-      if (r.conflicts.length) showToast(`충돌 사본 ${r.conflicts.length}개를 만들었습니다`);
+      lastSync.current = Date.now();
+      if (r.stale && staleRetry.current < 2) {
+        // 다른 기기가 방금 올렸다: 받은 뒤 다시 올린다
+        staleRetry.current++;
+        again.current = true;
+        setSync((s) => ({ ...s, state: 'syncing' }));
+        return;
+      }
+      staleRetry.current = 0;
+      if (r.conflicts.length) showToast(`같은 줄을 양쪽에서 고쳐 충돌 사본 ${r.conflicts.length}개를 만들었습니다`);
+      else if (r.merged.length) showToast(`다른 기기의 수정과 합쳤습니다: ${r.merged.map(titleOf).join(', ')}`);
       const errors = [...r.errors, ...x.errors];
       if (errors.length) {
         setSync({ state: 'error', message: errors.map((e) => `${e.path}: ${e.message}`).join('\n'), at: Date.now() });
@@ -212,6 +240,10 @@ export default function App() {
       setTrash(t);
       await reload();
       setLoaded(true);
+      // 목록이 뜬 뒤 쉬는 틈에 편집기와 보기 화면을 미리 받아 둔다 (노트를 열 때 기다리지 않게)
+      const warm = () => void Promise.all([loadEditor(), import('./components/Preview')]).catch(() => {});
+      if ('requestIdleCallback' in window) requestIdleCallback(warm, { timeout: 3000 });
+      else setTimeout(warm, 1500);
       void navigator.storage?.persist?.();
     })();
     history.replaceState({ view: 'list' } satisfies NavState, '');
@@ -225,8 +257,18 @@ export default function App() {
   useEffect(() => {
     const onVis = () => {
       if (document.visibilityState === 'visible') void runSync();
-      else void flushAll();
+      else
+        // 앱을 내릴 때: 저장하고, 올릴 게 있으면 바로 올린다 (중간에 끊겨도 다음에 이어서 맞춘다)
+        void (async () => {
+          const hadPending = pending.current.size > 0 || syncTimer.current !== undefined;
+          await flushAll();
+          if (hadPending) void runSync();
+        })();
     };
+    // 켜 두는 동안 주기적으로 받아 오기 (화면에 보일 때만)
+    const tick = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && Date.now() - lastSync.current >= SYNC_INTERVAL - 5000) void runSync();
+    }, 30_000);
     const onOnline = () => void runSync();
     const onOffline = () => setSync((s) => ({ ...s, state: 'offline' }));
     const onHide = () => void flushAll();
@@ -242,6 +284,7 @@ export default function App() {
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('pagehide', onHide);
       window.removeEventListener('popstate', onPop);
+      clearInterval(tick);
     };
   }, [runSync, flushAll]);
 
@@ -775,18 +818,69 @@ export default function App() {
     [reload],
   );
 
+  /** 전체 백업: 노트 + 이미지 + 휴지통 + 저장한 검색 (GitHub 토큰은 넣지 않는다) */
+  const exportBackup = useCallback(async () => {
+    await flushAll();
+    const { buildBackup, backupName, download } = await import('./lib/exportZip');
+    const live = await storage.listNotes();
+    const files = await Promise.all(
+      (await storage.listFiles()).map(async (f) => ({ path: f.path, bytes: new Uint8Array(await f.data.arrayBuffer()) })),
+    );
+    const data = {
+      trash: (await storage.getSetting<TrashItem[]>('trash')) ?? [],
+      savedSearches: (await storage.getSetting<SavedSearch[]>('savedSearches')) ?? [],
+    };
+    download(buildBackup({ notes: live, files, data }), backupName());
+  }, [flushAll]);
+
   const importZip = useCallback(
     async (file: File) => {
       await flushAll();
+      const { planZipImport } = await import('./lib/importZip');
       const live = (await storage.listNotes()).map((n) => [n.path, n.content] as const);
-      const plan = planZipImport(new Uint8Array(await file.arrayBuffer()), new Map(live));
+      const haveFiles = new Set((await storage.listFiles()).map((f) => f.path));
+      const plan = planZipImport(new Uint8Array(await file.arrayBuffer()), new Map(live), haveFiles);
       const now = Date.now();
       // 삭제 표시만 남은 경로에 들어가는 노트는 다음 동기화 때 수정으로 처리된다
       for (const n of plan.notes) await storage.putNote({ ...n, updatedAt: now });
+      // 첨부: 원격에 없으면 다음 동기화 때 올라간다
+      for (const f of plan.files) {
+        const ext = f.path.split('.').pop()!.toLowerCase();
+        await storage.putFile({ path: f.path, data: new Blob([f.bytes as BlobPart], { type: MIME[ext] ?? 'application/octet-stream' }), uploaded: false });
+      }
+      // 휴지통, 저장한 검색: 없는 것만 더한다
+      let restored = 0;
+      const t = plan.data.trash;
+      if (Array.isArray(t)) {
+        const cur = (await storage.getSetting<TrashItem[]>('trash')) ?? [];
+        const key = (x: TrashItem) => `${x.path}\u0000${x.deletedAt}`;
+        const have = new Set(cur.map(key));
+        const add = (t as TrashItem[]).filter((x) => x && typeof x.path === 'string' && typeof x.content === 'string' && !have.has(key(x)));
+        if (add.length) {
+          const next = [...cur, ...add].sort((a, b) => b.deletedAt - a.deletedAt).slice(0, 300);
+          await storage.setSetting('trash', next);
+          setTrash(next);
+          restored += add.length;
+        }
+      }
+      const ss = plan.data.savedSearches;
+      if (Array.isArray(ss)) {
+        const cur = (await storage.getSetting<SavedSearch[]>('savedSearches')) ?? [];
+        const names = new Set(cur.map((x) => x.name));
+        const add = (ss as SavedSearch[]).filter((x) => x && typeof x.name === 'string' && typeof x.query === 'string' && !names.has(x.name));
+        if (add.length) {
+          const next = [...cur, ...add];
+          await storage.setSetting('savedSearches', next);
+          setSaved(next);
+          restored += add.length;
+        }
+      }
       await reload();
-      if (plan.notes.length) scheduleSync(1000);
+      if (plan.notes.length || plan.files.length) scheduleSync(1000);
 
       const parts = [`노트 ${plan.notes.length}개를 불러왔습니다`];
+      if (plan.files.length) parts.push(`이미지 ${plan.files.length}개`);
+      if (restored) parts.push(`휴지통·저장한 검색 ${restored}개`);
       if (plan.renamed) parts.push(`이름이 겹쳐 "(가져옴)"을 붙인 노트 ${plan.renamed}개`);
       if (plan.duplicates) parts.push(`내용이 같아 건너뛴 노트 ${plan.duplicates}개`);
       if (plan.skipped) parts.push(`.md가 아니라 건너뛴 파일 ${plan.skipped}개`);
@@ -1059,6 +1153,7 @@ export default function App() {
         </div>
       )}
       <div className="note-body">
+        <Suspense fallback={<div className="loading">불러오는 중…</div>}>
         {mode === 'edit' ? (
           <Editor
             ref={editorRef}
@@ -1082,8 +1177,10 @@ export default function App() {
             scrollTo={nav.heading}
           />
         )}
+        </Suspense>
       </div>
       {card && (
+        <Suspense fallback={null}>
         <InfoPanel
           card={card}
           content={current.content}
@@ -1127,6 +1224,7 @@ export default function App() {
           }}
           previewContext={previewContext}
         />
+        </Suspense>
       )}
     </div>
   ) : (
@@ -1148,7 +1246,7 @@ export default function App() {
         settings={settings}
         noteCount={notes.length}
         onSave={saveSettings}
-        onExport={() => exportZip(notes)}
+        onExport={exportBackup}
         onImport={importZip}
         onBack={back}
         kbInfo={kb ? `AI 카드 ${kb.cards.length}개 (kb/notes.jsonl)` : null}
@@ -1189,7 +1287,8 @@ export default function App() {
   return (
     <div className={`app view-${nav.view}`}>
       {list}
-      {main}
+      <Suspense fallback={<div className="panel"><div className="loading">불러오는 중…</div></div>}>{main}</Suspense>
+      <Suspense fallback={null}>
       {switcher && (
         <QuickSwitcher
           cards={cards}
@@ -1199,6 +1298,7 @@ export default function App() {
         />
       )}
       {picker && <TemplatePicker templates={templates} mode={picker} onPick={(t) => void pickTemplate(t)} onClose={() => setPicker(null)} />}
+      </Suspense>
       {toast && (
         <div className="toast" onClick={() => setToast(null)}>
           {toast}

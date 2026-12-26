@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MemoryStorage } from '../src/storage/MemoryStorage';
-import { SyncEngine } from '../src/sync/SyncEngine';
-import { FakeRemote } from './FakeRemote';
+import { SyncEngine, type SyncEngineOptions } from '../src/sync/SyncEngine';
+import { FakeBatchRemote, FakeRemote } from './FakeRemote';
 
 const NOW = new Date(2026, 11, 15, 15, 30);
 
@@ -207,5 +207,111 @@ describe('동기화', () => {
       }
     }
     expect(await pc.listNotes()).toHaveLength((await phone.listNotes()).length);
+  });
+});
+
+describe('자동 병합', () => {
+  it('양쪽이 서로 다른 줄을 고치면 둘 다 반영한다', async () => {
+    await put(pc, 'a.md', '제목\n첫째\n둘째\n셋째');
+    await engine(pc).sync();
+    await engine(phone).sync();
+    await put(pc, 'a.md', '제목\n첫째 PC\n둘째\n셋째');
+    await put(phone, 'a.md', '제목\n첫째\n둘째\n셋째 폰');
+    await engine(pc).sync();
+    const r = await engine(phone).sync();
+    expect(r.merged).toEqual(['a.md']);
+    expect(r.conflicts).toEqual([]);
+    expect(await content(phone, 'a.md')).toBe('제목\n첫째 PC\n둘째\n셋째 폰');
+    expect(remote.get('a.md')).toBe('제목\n첫째 PC\n둘째\n셋째 폰');
+    await engine(pc).sync();
+    expect(await content(pc, 'a.md')).toBe('제목\n첫째 PC\n둘째\n셋째 폰');
+    expect((await pc.listNotes()).length).toBe(1);
+  });
+
+  it('같은 줄을 다르게 고치면 지금처럼 충돌 사본을 만든다', async () => {
+    await put(pc, 'a.md', '한 줄');
+    await engine(pc).sync();
+    await engine(phone).sync();
+    await put(pc, 'a.md', '한 줄 PC');
+    await put(phone, 'a.md', '한 줄 폰');
+    await engine(pc).sync();
+    const r = await engine(phone).sync();
+    expect(r.merged).toEqual([]);
+    expect(r.conflicts).toHaveLength(1);
+    expect(await content(phone, r.conflicts[0])).toBe('한 줄 폰');
+    expect(await content(phone, 'a.md')).toBe('한 줄 PC');
+  });
+
+  it('병합 업로드가 실패해도 다음 동기화에서 다시 올린다', async () => {
+    await put(pc, 'a.md', 'a\nb\nc');
+    await engine(pc).sync();
+    await engine(phone).sync();
+    await put(pc, 'a.md', 'A\nb\nc');
+    await engine(pc).sync();
+    await put(phone, 'a.md', 'a\nb\nC');
+    remote.failWrites = true;
+    const r1 = await engine(phone).sync();
+    expect(r1.errors.length).toBe(1);
+    expect(await content(phone, 'a.md')).toBe('A\nb\nC');
+    remote.failWrites = false;
+    await engine(phone).sync();
+    expect(remote.get('a.md')).toBe('A\nb\nC');
+  });
+});
+
+describe('커밋 하나로 올리기', () => {
+  let batch: FakeBatchRemote;
+  const bEngine = (s: MemoryStorage, extra?: SyncEngineOptions['extra']) => new SyncEngine(s, batch, { now: () => NOW, extra });
+  beforeEach(() => {
+    batch = new FakeBatchRemote();
+  });
+
+  it('여러 노트 추가·수정·삭제를 커밋 하나로 올린다', async () => {
+    await put(pc, 'a.md', '1');
+    await put(pc, 'b.md', '2');
+    await bEngine(pc).sync();
+    expect(batch.commits).toHaveLength(1);
+    await put(pc, 'a.md', '1 수정');
+    await userDelete(pc, 'b.md');
+    await put(pc, 'c.md', '3');
+    const r = await bEngine(pc).sync();
+    expect(batch.commits).toHaveLength(2);
+    expect(batch.commits[1]).toMatch(/^MD 노트 동기화: 노트 2, 삭제 1/);
+    expect(r.uploaded.sort()).toEqual(['a.md', 'c.md']);
+    expect(r.deletedRemote).toEqual(['b.md']);
+    expect([...batch.files.keys()].sort()).toEqual(['a.md', 'c.md']);
+    // 다시 동기화해도 올릴 것이 없다
+    await bEngine(pc).sync();
+    expect(batch.commits).toHaveLength(2);
+  });
+
+  it('올리는 사이 다른 기기가 먼저 올리면 아무것도 덮어쓰지 않고 다시 하면 합쳐진다', async () => {
+    await put(pc, 'a.md', 'x\nm\ny');
+    await bEngine(pc).sync();
+    await bEngine(phone).sync();
+    await put(pc, 'a.md', 'x PC\nm\ny');
+    batch.beforeCommit = () => batch.set('a.md', 'x\nm\ny 폰');
+    const r = await bEngine(pc).sync();
+    expect(r.stale).toBe(true);
+    expect(batch.get('a.md')).toBe('x\nm\ny 폰');
+    expect(await content(pc, 'a.md')).toBe('x PC\nm\ny');
+    const r2 = await bEngine(pc).sync();
+    expect(r2.merged).toEqual(['a.md']);
+    expect(batch.get('a.md')).toBe('x PC\nm\ny 폰');
+  });
+
+  it('첨부도 같은 커밋에 넣고, 성공한 뒤에만 올린 것으로 표시한다', async () => {
+    await put(pc, 'a.md', '![[attachments/p.png]]');
+    let marked = 0;
+    const extra = async () => ({ changes: [{ path: 'attachments/p.png', bytes: new Uint8Array([1, 2, 3]) }], onCommitted: async () => void marked++ });
+    batch.failWrites = true;
+    const r1 = await bEngine(pc, extra).sync();
+    expect(marked).toBe(0);
+    expect(r1.errors.map((e) => e.path).sort()).toEqual(['a.md', 'attachments/p.png']);
+    batch.failWrites = false;
+    await bEngine(pc, extra).sync();
+    expect(marked).toBe(1);
+    expect(batch.commits).toHaveLength(1);
+    expect(batch.commits[0]).toMatch(/노트 1, 첨부 1/);
   });
 });

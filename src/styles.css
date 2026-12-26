@@ -378,3 +378,6 @@ mark { background: #fde68a; color: inherit; border-radius: 2px; padding: 0 1px; 
   padding: 10px 16px; border-radius: 12px; font-size: 0.9rem; z-index: 10;
   white-space: pre-wrap; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
 }
+
+/* 나눠 받는 화면을 불러오는 동안 */
+div.loading { padding: 24px 16px; color: var(--muted, #888); font-size: 14px; }

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import type { Note } from '../types';
 import type { FolderNode } from '../lib/folders';
-import { toFolderPath } from '../lib/folders';
+import { FIXED_FOLDERS, canMoveFolder, toFolderPath } from '../lib/folders';
 import { folderOf, nfc, titleOf } from '../lib/paths';
 import { Icon } from './Icon';
 
-/** 노트 끌기에만 쓰는 형식 (편집기에 글자로 떨어지지 않게) */
+/** 노트·폴더 끌기에만 쓰는 형식 (편집기에 글자로 떨어지지 않게) */
 const DRAG_TYPE = 'application/x-md-note';
 /** 폴더 하나에서 한 번에 그리는 노트 수 */
 const PAGE = 200;
@@ -23,6 +23,7 @@ export function FolderTree({
   onFolderMenu,
   onNoteMenu,
   onMove,
+  onMoveFolder,
 }: {
   root: FolderNode<Note>;
   /** 펼친 폴더 */
@@ -37,8 +38,9 @@ export function FolderTree({
   onFolderMenu: (folder: string) => void;
   onNoteMenu: (path: string) => void;
   onMove: (path: string, folder: string) => void;
+  onMoveFolder: (folder: string, parent: string) => void;
 }) {
-  const dragging = useRef<string | null>(null);
+  const dragging = useRef<{ path: string; isFolder: boolean } | null>(null);
   /** 놓으면 들어갈 폴더 ('' = 맨 위) */
   const [drop, setDrop] = useState<string | null>(null);
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -47,8 +49,21 @@ export function FolderTree({
     const from = dragging.current;
     if (!from) return null;
     const dir = (e.target as Element).closest<HTMLElement>('[data-dir]')?.dataset.dir ?? '';
-    return dir !== folderOf(from) && canDrop(dir) ? dir : null;
+    const ok = from.isFolder ? canMoveFolder(from.path, dir) : dir !== folderOf(from.path) && canDrop(dir);
+    return ok ? dir : null;
   };
+  const dragProps = (path: string, isFolder: boolean) => ({
+    draggable: canDrag && !(isFolder && (FIXED_FOLDERS.has(path) || path.startsWith('wiki/'))),
+    onDragStart: (e: DragEvent) => {
+      dragging.current = { path, isFolder };
+      e.dataTransfer.setData(DRAG_TYPE, path);
+      e.dataTransfer.effectAllowed = 'move';
+    },
+    onDragEnd: () => {
+      dragging.current = null;
+      setDrop(null);
+    },
+  });
   const menu = (e: MouseEvent, run: () => void) => {
     e.preventDefault();
     run();
@@ -63,7 +78,7 @@ export function FolderTree({
           const isOpen = open.has(f.path);
           return (
             <li key={'d:' + f.path}>
-              <div className={`tree-row ${drop === f.path ? 'drop' : ''}`} data-dir={f.path} onContextMenu={(e) => menu(e, () => onFolderMenu(f.path))}>
+              <div className={`tree-row ${drop === f.path ? 'drop' : ''}`} data-dir={f.path} {...dragProps(f.path, true)} onContextMenu={(e) => menu(e, () => onFolderMenu(f.path))}>
                 <button className="tree-main" style={pad} aria-expanded={isOpen} onClick={() => onToggle(f.path)}>
                   <span className={`tree-arrow ${isOpen ? 'open' : ''}`}><Icon name="chevron" size={16} /></span>
                   <Icon name="folder" size={17} />
@@ -88,16 +103,7 @@ export function FolderTree({
             <div
               className={`tree-row ${n.path === activePath ? 'active' : ''}`}
               data-dir={node.path}
-              draggable={canDrag}
-              onDragStart={(e) => {
-                dragging.current = n.path;
-                e.dataTransfer.setData(DRAG_TYPE, n.path);
-                e.dataTransfer.effectAllowed = 'move';
-              }}
-              onDragEnd={() => {
-                dragging.current = null;
-                setDrop(null);
-              }}
+              {...dragProps(n.path, false)}
               onContextMenu={(e) => menu(e, () => onNoteMenu(n.path))}
             >
               <button className="tree-main note" style={pad} onClick={() => onOpen(n.path)}>
@@ -137,10 +143,12 @@ export function FolderTree({
       onDrop={(e) => {
         const t = targetOf(e);
         const from = dragging.current;
+        dragging.current = null;
         setDrop(null);
         if (t === null || !from) return;
         e.preventDefault();
-        onMove(from, t);
+        if (from.isFolder) onMoveFolder(from.path, t);
+        else onMove(from.path, t);
       }}
     >
       {renderNode(root, 0)}
@@ -186,8 +194,8 @@ export function ActionSheet({ title, note, actions, onClose }: { title: string; 
   );
 }
 
-/** 노트를 옮길 폴더 고르기. 없는 이름을 쓰면 새 폴더로 옮긴다 */
-export function FolderPicker({ path, folders, onPick, onClose }: { path: string; folders: string[]; onPick: (folder: string) => void; onClose: () => void }) {
+/** 노트나 폴더를 옮길 폴더 고르기. 없는 이름을 쓰면 새 폴더로 옮긴다 */
+export function FolderPicker({ path, isFolder, folders, onPick, onClose }: { path: string; isFolder?: boolean; folders: string[]; onPick: (folder: string) => void; onClose: () => void }) {
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -196,12 +204,13 @@ export function FolderPicker({ path, folders, onPick, onClose }: { path: string;
   const from = folderOf(path);
   const items = useMemo(() => {
     const t = nfc(q).trim().toLowerCase();
-    const list = folders.filter((f) => f !== from && f.toLowerCase().includes(t)).map((f) => ({ folder: f, label: f }));
-    if (!t && from) list.unshift({ folder: '', label: '맨 위 (폴더 없음)' });
+    const allowed = (f: string) => (isFolder ? canMoveFolder(path, f) : f !== from);
+    const list = folders.filter((f) => allowed(f) && f.toLowerCase().includes(t)).map((f) => ({ folder: f, label: f }));
+    if (!t && allowed('')) list.unshift({ folder: '', label: '맨 위 (폴더 없음)' });
     const made = t ? toFolderPath(q) : null;
-    if (made && made.split('/')[0] !== 'wiki' && made !== from && !folders.includes(made)) list.push({ folder: made, label: `+ 새 폴더 "${made}"` });
+    if (made && made.split('/')[0] !== 'wiki' && allowed(made) && !folders.includes(made)) list.push({ folder: made, label: `+ 새 폴더 "${made}"` });
     return list;
-  }, [q, folders, from]);
+  }, [q, folders, from, isFolder, path]);
   const choose = (i: number) => {
     const it = items[i];
     if (!it) return;

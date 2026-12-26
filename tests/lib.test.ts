@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { extractLinks, findBacklinks, resolveLink } from '../src/lib/links';
 import { searchNotes } from '../src/lib/search';
 import { quickMemoPath, toNotePath } from '../src/lib/paths';
-import { buildTree, collectFolders, planMoves, relinkMoved, toFolderPath } from '../src/lib/folders';
+import { buildTree, canMoveFolder, collectFolders, planMoves, relinkMoved, toFolderPath } from '../src/lib/folders';
 import { displayDate, localIso, newNoteContent, parseList, splitFrontmatter, updateFrontmatter, withCreated } from '../src/lib/frontmatter';
 import { rewriteLinks } from '../src/lib/links';
 import { makeResolver } from '../src/lib/cards';
@@ -80,6 +80,13 @@ describe('폴더', () => {
   it('옮길 자리에 같은 이름이 있으면 번호를 붙이고 덮어쓰지 않는다', () => {
     const m = planMoves([['a/x.md', 'b/x.md'], ['c/x.md', 'b/x.md'], ['b/y.md', 'b/y.md']], ['a/x.md', 'c/x.md', 'b/x.md', 'b/y.md']);
     expect([...m]).toEqual([['a/x.md', 'b/x 2.md'], ['c/x.md', 'b/x 3.md']]);
+  });
+
+  it('폴더는 제자리, 자기 안, 위키로는 못 옮기고 고정 폴더는 못 움직인다', () => {
+    expect(canMoveFolder('a/b', '')).toBe(true);
+    expect(canMoveFolder('a', 'ab')).toBe(true);
+    for (const [d, p] of [['a/b', 'a'], ['a', 'a'], ['a', 'a/b'], ['inbox', 'a'], ['a', 'wiki'], ['wiki/x', ''], ['a/wiki', '']])
+      expect(canMoveFolder(d, p), `${d} → ${p}`).toBe(false);
   });
 
   const move = (content: string, paths: string[], moves: Map<string, string>, aliases = new Map<string, string[]>()) =>

@@ -14,6 +14,13 @@ export function toFolderPath(input: string): string | null {
 
 export const joinPath = (folder: string, name: string) => (folder ? `${folder}/${name}` : name);
 
+/** 폴더를 parent 안으로 옮길 수 있는지 (제자리, 자기 안, 고정 폴더, AI 위키는 안 된다) */
+export function canMoveFolder(dir: string, parent: string): boolean {
+  if (FIXED_FOLDERS.has(dir) || isInside(dir, 'wiki')) return false;
+  if (parent === folderOf(dir) || parent === dir || isInside(parent, dir)) return false;
+  return joinPath(parent, dir.slice(dir.lastIndexOf('/') + 1)).split('/')[0] !== 'wiki';
+}
+
 /** 노트 경로와 빈 폴더에서 모든 폴더(상위 폴더 포함)를 모은다 */
 export function collectFolders(paths: string[], empty: string[] = []): string[] {
   const s = new Set<string>();

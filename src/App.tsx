@@ -130,7 +130,7 @@ export default function App() {
   /** 아직 노트가 없는 폴더 (GitHub에는 빈 폴더가 없으므로 이 기기에만 둔다) */
   const [emptyFolders, setEmptyFolders] = useState<string[]>(() => loadPref('emptyFolders', []));
   /** 열린 메뉴: 폴더 메뉴, 노트 메뉴, 옮길 폴더 고르기 */
-  const [sheet, setSheet] = useState<{ kind: 'folder' | 'note' | 'move'; path: string } | null>(null);
+  const [sheet, setSheet] = useState<{ kind: 'folder' | 'note' | 'move' | 'moveFolder'; path: string } | null>(null);
   const [switcher, setSwitcher] = useState(false);
   const [picker, setPicker] = useState<'new' | 'insert' | null>(null);
   /** 새 노트를 만들 폴더 */
@@ -751,8 +751,10 @@ export default function App() {
         if (to || content !== n.content) await storage.putNote({ path: to ?? n.path, content, updatedAt: n.updatedAt });
       }
       const now = Date.now();
+      const landed = new Set(moves.values());
       for (const n of live) {
-        if (!moves.has(n.path)) continue;
+        // 옮긴 다른 노트가 이 자리에 들어왔으면 지우면 안 된다
+        if (!moves.has(n.path) || landed.has(n.path)) continue;
         // 동기화를 쓰면 항상 삭제 표시를 남긴다 (지금 올리는 중인 노트가 되살아나지 않게)
         if (settingsRef.current || known.has(n.path)) await storage.putNote({ ...n, deleted: true, updatedAt: now });
         else await storage.removeNote(n.path);
@@ -797,6 +799,35 @@ export default function App() {
     [folders, reveal, showToast],
   );
 
+  /** 폴더를 통째로 next 경로로 옮긴다 (이름 바꾸기, 다른 폴더로 이동). 취소하면 null */
+  const relocateFolder = useCallback(
+    async (dir: string, next: string) => {
+      if (isWikiPath(next + '/')) {
+        showToast('wiki 폴더는 AI가 쓰는 곳이라 옮겨 넣을 수 없습니다');
+        return null;
+      }
+      if (folders.includes(next) && !confirm(`"${next}" 폴더가 이미 있습니다. 두 폴더를 합칠까요?`)) return null;
+      const swap = (p: string) => (p === dir || isInside(p, dir) ? next + p.slice(dir.length) : p);
+      const r = await moveNotes(paths.filter((p) => isInside(p, dir)).map((p) => [p, swap(p)]));
+      setEmptyFolders((prev) => [...new Set(prev.map(swap))]);
+      setOpenFolders((prev) => [...new Set(prev.map(swap))]);
+      setFolder(swap);
+      return { fixed: r?.fixed ?? 0 };
+    },
+    [folders, paths, moveNotes, showToast],
+  );
+
+  const moveFolder = useCallback(
+    async (dir: string, parent: string) => {
+      const next = joinPath(parent, dir.slice(dir.lastIndexOf('/') + 1));
+      const r = await relocateFolder(dir, next);
+      if (!r) return;
+      reveal(parent);
+      showToast(`"${dir}" 폴더를 ${parent ? `"${parent}" 안으로` : '맨 위로'} 옮겼습니다${r.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`);
+    },
+    [relocateFolder, reveal, showToast],
+  );
+
   const renameFolder = useCallback(
     async (dir: string) => {
       const old = titleOf(dir);
@@ -806,15 +837,11 @@ export default function App() {
       if (!name) return showToast('쓸 수 없는 폴더 이름입니다');
       const next = joinPath(folderOf(dir), name);
       if (next === dir) return;
-      if (folders.includes(next) && !confirm(`"${next}" 폴더가 이미 있습니다. 두 폴더를 합칠까요?`)) return;
-      const swap = (p: string) => (p === dir || isInside(p, dir) ? next + p.slice(dir.length) : p);
-      const r = await moveNotes(paths.filter((p) => isInside(p, dir)).map((p) => [p, swap(p)]));
-      setEmptyFolders((prev) => [...new Set(prev.map(swap))]);
-      setOpenFolders((prev) => [...new Set(prev.map(swap))]);
-      setFolder(swap);
-      showToast(`폴더 이름을 "${name}"(으)로 바꿨습니다${r?.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`);
+      const r = await relocateFolder(dir, next);
+      if (!r) return;
+      showToast(`폴더 이름을 "${name}"(으)로 바꿨습니다${r.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`);
     },
-    [folders, paths, moveNotes, showToast],
+    [relocateFolder, showToast],
   );
 
   const deleteFolder = useCallback(
@@ -1302,6 +1329,7 @@ export default function App() {
           onFolderMenu={(path) => setSheet({ kind: 'folder', path })}
           onNoteMenu={(path) => setSheet({ kind: 'note', path })}
           onMove={(p, f) => void moveNote(p, f)}
+          onMoveFolder={(d, parent) => void moveFolder(d, parent)}
         />
       ) : (
       <ul className="note-list">
@@ -1637,11 +1665,12 @@ export default function App() {
     );
 
   const sheetView = sheet && (
-    sheet.kind === 'move' ? (
+    sheet.kind === 'move' || sheet.kind === 'moveFolder' ? (
       <FolderPicker
+        isFolder={sheet.kind === 'moveFolder'}
         path={sheet.path}
         folders={folders.filter((f) => !isWikiPath(f + '/'))}
-        onPick={(f) => void moveNote(sheet.path, f)}
+        onPick={(f) => void (sheet.kind === 'moveFolder' ? moveFolder(sheet.path, f) : moveNote(sheet.path, f))}
         onClose={() => setSheet(null)}
       />
     ) : sheet.kind === 'note' ? (
@@ -1656,7 +1685,7 @@ export default function App() {
     ) : (
       <ActionSheet
         title={sheet.path}
-        note={FIXED_FOLDERS.has(sheet.path) ? '앱이나 AI 정리에서 쓰는 폴더라 이름을 바꿀 수 없습니다.' : undefined}
+        note={FIXED_FOLDERS.has(sheet.path) ? '앱이나 AI 정리에서 쓰는 폴더라 이름을 바꾸거나 옮길 수 없습니다.' : undefined}
         actions={[
           ...(isWikiPath(sheet.path + '/')
             ? []
@@ -1664,7 +1693,12 @@ export default function App() {
                 { label: '여기에 새 노트', run: () => startNew(sheet.path) },
                 { label: '하위 폴더 만들기', run: () => createFolder(sheet.path) },
               ]),
-          ...(FIXED_FOLDERS.has(sheet.path) ? [] : [{ label: '이름 바꾸기', run: () => void renameFolder(sheet.path) }]),
+          ...(FIXED_FOLDERS.has(sheet.path) || isInside(sheet.path, 'wiki')
+            ? []
+            : [
+                { label: '이름 바꾸기', run: () => void renameFolder(sheet.path) },
+                { label: '다른 폴더로 이동', run: () => setSheet({ kind: 'moveFolder', path: sheet.path }) },
+              ]),
           { label: '폴더 삭제', danger: true, run: () => void deleteFolder(sheet.path) },
         ]}
         onClose={() => setSheet(null)}

@@ -8,6 +8,7 @@ import type { Revision } from '../sync/GitHubRemote';
 import type { RenderContext } from '../lib/markdown';
 import { Preview } from './Preview';
 
+import type { Related } from '../lib/related';
 import { TYPE_PRESETS, type PropOptions } from '../lib/props';
 export { TYPE_PRESETS, type PropOptions };
 export const STATUS_PRESETS = ['진행', '대기', '완료', '보류'];
@@ -21,6 +22,10 @@ interface Props {
   options: PropOptions;
   onProps: (updates: Record<string, PropValue>) => void;
   onOpen: (path: string) => void;
+  /** 관련 노트 추천 (정보 패널을 열었을 때만 계산) */
+  related?: Related[];
+  /** 관련 노트를 이 노트 끝에 [[링크]]로 걸기 */
+  onLinkRelated?: (path: string) => void;
   onCreate: (target: string) => void;
   onTag: (tag: string) => void;
   onGraph: () => void;
@@ -215,6 +220,27 @@ export function InfoPanel(p: Props) {
           <p className="muted small">없음</p>
         )}
       </div>
+
+      {p.related && (
+        <div className="card-section">
+          <h3>관련 노트</h3>
+          {p.related.length ? (
+            <ul className="related-list">
+              {p.related.map((r) => (
+                <li key={r.path}>
+                  <button className="related-title" onClick={() => p.onOpen(r.path)}>{r.title}</button>
+                  {p.onLinkRelated && (
+                    <button className="btn small-btn" title="이 노트 끝에 [[링크]]로 추가" onClick={() => p.onLinkRelated!(r.path)}>링크 걸기</button>
+                  )}
+                  <div className="muted small">{r.reasons.join(' · ')}</div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted small">아직 없음. 태그·사람·프로젝트를 적거나 노트가 늘어나면 보입니다.</p>
+          )}
+        </div>
+      )}
 
       {(p.mentionsOut.length > 0 || p.mentionsIn.length > 0) && (
         <div className="card-section">

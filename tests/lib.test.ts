@@ -21,6 +21,7 @@ import { strToU8, zipSync } from 'fflate';
 import { buildZip } from '../src/lib/exportZip';
 import { planZipImport } from '../src/lib/importZip';
 import { merge3 } from '../src/lib/merge';
+import { RelatedIndex, tokenize } from '../src/lib/related';
 import { gitBlobSha } from '../src/sync/GitHubRemote';
 
 const note = (path: string, content: string) => ({ path, content, updatedAt: 0 });
@@ -530,5 +531,37 @@ describe('전체 백업', () => {
     const zip = buildBackup({ notes: [note('a.md', 'x')], data: { trash: [] } });
     const names = Object.keys((await import('fflate')).unzipSync(zip));
     expect(names.sort()).toEqual(['.md-notes/backup.json', '.md-notes/trash.json', 'a.md']);
+  });
+});
+
+describe('관련 노트', () => {
+  const ns = [
+    note('a.md', '---\ntags: [거래처]\npeople: [김철수]\n---\nA사 단가 협상과 계약 조건, 납품 일정'),
+    note('b.md', 'B사와 단가 협상. 계약 조건을 다시 봐야 함'),
+    note('c.md', '---\npeople: [김철수]\n---\n점심 메뉴'),
+    note('d.md', '여행 계획: 제주도 숙소와 비행기'),
+    note('e.md', '[[a]] 에 대한 메모, 단가'),
+    note('f.md', '제주도 맛집'),
+  ];
+  const cards = buildNoteCards(ns);
+  const idx = new RelatedIndex();
+  idx.update(ns);
+
+  it('비슷한 낱말과 같은 사람으로 찾고, 이미 링크된 노트는 뺀다', () => {
+    const r = idx.find('a.md', cards);
+    const paths = r.map((x) => x.path);
+    expect(paths).toContain('b.md');
+    expect(paths).toContain('c.md');
+    expect(paths).not.toContain('e.md');
+    expect(paths).not.toContain('d.md');
+    expect(r.find((x) => x.path === 'b.md')!.reasons.join(' ')).toMatch(/단가|협상|계약/);
+    expect(r.find((x) => x.path === 'c.md')!.reasons).toContain('김철수');
+  });
+  it('조사를 떼고 비교한다', () => {
+    expect(tokenize('계약을 협상에서 단가는')).toEqual(['계약', '협상', '단가']);
+  });
+  it('내용이 바뀌면 다시 계산한다', () => {
+    idx.update(ns.map((n) => (n.path === 'd.md' ? { ...n, content: '단가 협상 계약 조건 정리' } : n)));
+    expect(idx.find('a.md', cards).map((x) => x.path)).toContain('d.md');
   });
 });

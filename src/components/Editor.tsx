@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { Annotation, EditorState } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, keymap, placeholder, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { RangeSetBuilder } from '@codemirror/state';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { cursorCharLeft, cursorCharRight, defaultKeymap, history, historyKeymap, indentLess, indentMore, indentWithTab, redo, undo } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
 import {
@@ -34,6 +34,10 @@ export interface EditorHandle {
   selection(): string;
   /** 선택한 부분을 바꾸기 */
   replaceSelection(text: string): void;
+  /** 휴대폰 도구줄 동작 */
+  command(name: 'indent' | 'outdent' | 'undo' | 'redo' | 'left' | 'right' | 'task'): void;
+  /** 키보드 내리기 */
+  blur(): void;
 }
 
 interface Props {
@@ -44,6 +48,24 @@ interface Props {
   autoFocus?: boolean;
   /** 이미지를 붙여넣거나 끌어다 놓았을 때 */
   onFiles?: (files: File[]) => void;
+  /** 편집기에 커서가 들어가거나 나갈 때 (휴대폰 도구줄) */
+  onFocusChange?: (focused: boolean) => void;
+}
+
+/** 할 일 줄 만들기·체크·해제: 일반 줄 → "- [ ] ", "- [ ]" ↔ "- [x]" */
+function toggleTask(view: EditorView) {
+  const line = view.state.doc.lineAt(view.state.selection.main.head);
+  const m = /^(\s*)([-*+] )?(\[[ xX]\] )?/.exec(line.text)!;
+  const [all, indent, bullet, box] = m;
+  let insert: string;
+  if (box) insert = indent + bullet + (box[1] === ' ' ? '[x] ' : '[ ] ');
+  else insert = indent + (bullet ?? '- ') + '[ ] ';
+  const delta = insert.length - all.length;
+  const head = view.state.selection.main.head;
+  view.dispatch({
+    changes: { from: line.from, to: line.from + all.length, insert },
+    selection: { anchor: Math.max(line.from + insert.length, head + delta) },
+  });
 }
 
 function wikiCompletion(getOptions: () => LinkOption[]) {
@@ -116,11 +138,13 @@ const theme = EditorView.theme({
 });
 
 export const Editor = forwardRef<EditorHandle, Props>(function Editor(
-  { docKey, value, onChange, linkOptions, autoFocus, onFiles },
+  { docKey, value, onChange, linkOptions, autoFocus, onFiles, onFocusChange },
   ref,
 ) {
   const onFilesRef = useRef(onFiles);
   onFilesRef.current = onFiles;
+  const onFocusRef = useRef(onFocusChange);
+  onFocusRef.current = onFocusChange;
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -162,6 +186,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(
             },
           }),
           EditorView.updateListener.of((u) => {
+            if (u.focusChanged) onFocusRef.current?.(u.view.hasFocus);
             if (u.docChanged && !u.transactions.some((t) => t.annotation(External))) {
               onChangeRef.current(u.state.doc.toString());
             }
@@ -246,6 +271,16 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(
       if (!view) return '';
       const { from, to } = view.state.selection.main;
       return view.state.sliceDoc(from, to);
+    },
+    command(name) {
+      const view = viewRef.current;
+      if (!view) return;
+      if (name === 'task') toggleTask(view);
+      else ({ indent: indentMore, outdent: indentLess, undo, redo, left: cursorCharLeft, right: cursorCharRight })[name](view);
+      view.focus();
+    },
+    blur() {
+      viewRef.current?.contentDOM.blur();
     },
     replaceSelection(text) {
       const view = viewRef.current;

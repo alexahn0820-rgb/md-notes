@@ -49,7 +49,7 @@ code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-si
 
 /* ---------- 레이아웃 ---------- */
 .app {
-  height: 100dvh;
+  height: var(--vvh, 100dvh);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
@@ -381,3 +381,26 @@ mark { background: #fde68a; color: inherit; border-radius: 2px; padding: 0 1px; 
 
 /* 나눠 받는 화면을 불러오는 동안 */
 div.loading { padding: 24px 16px; color: var(--muted, #888); font-size: 14px; }
+
+/* 관련 노트 */
+.related-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.related-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; }
+.related-list .muted { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.related-title { text-align: left; color: var(--accent); background: none; border: 0; padding: 0; font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 휴대폰 키보드 위 도구줄 */
+.kb-bar {
+  flex: none; display: flex; gap: 4px; padding: 4px 6px;
+  overflow-x: auto; scrollbar-width: none;
+  border-top: 1px solid var(--border); background: var(--panel);
+}
+.kb-bar::-webkit-scrollbar { display: none; }
+.kb-bar button {
+  flex: none; min-width: 42px; height: 38px; padding: 0 8px; border-radius: 8px;
+  font-size: 1.05rem; background: var(--bg); border: 1px solid var(--border); color: var(--fg);
+}
+.kb-bar button:active { background: var(--accent-soft); }
+.kb-bar .kb-close {
+  margin-left: auto; position: sticky; right: 0;
+  box-shadow: -8px 0 8px -4px var(--panel); background: var(--accent-soft);
+}

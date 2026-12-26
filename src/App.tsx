@@ -17,6 +17,7 @@ import { findMentions, linkMentions, type MentionTerm } from './lib/mentions';
 import { extractTasks, toggleTaskLine } from './lib/tasks';
 import { extractHeadings } from './lib/outline';
 import { renameTag } from './lib/tags';
+import { RelatedIndex } from './lib/related';
 import type { RenderContext } from './lib/markdown';
 import {
   DAILY_TEMPLATE,
@@ -116,6 +117,33 @@ export default function App() {
   const [folder, setFolder] = useState<string>(() => loadPref('folder', ''));
   const [switcher, setSwitcher] = useState(false);
   const [picker, setPicker] = useState<'new' | 'insert' | null>(null);
+  /** 휴대폰(터치)에서 편집기에 커서가 있으면 키보드 위 도구줄을 보인다 */
+  const touch = useMemo(() => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches, []);
+  const [typing, setTyping] = useState(false);
+  const typingTimer = useRef<number | undefined>(undefined);
+  const onEditorFocus = useCallback((f: boolean) => {
+    clearTimeout(typingTimer.current);
+    // 도구줄 버튼을 누르는 순간 잠깐 포커스가 빠져도 깜빡이지 않게
+    if (f) setTyping(true);
+    else typingTimer.current = window.setTimeout(() => setTyping(false), 150);
+  }, []);
+  const kbBar = touch && typing && mode === 'edit';
+  // iPhone은 키보드가 올라와도 화면 높이가 줄지 않아서, 보이는 높이에 앱을 맞춘다 (도구줄이 키보드 바로 위에 오게)
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!touch || !vv) return;
+    const fit = () => {
+      document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height * vv.scale)}px`);
+      if (vv.offsetTop > 0 && vv.scale === 1) window.scrollTo(0, 0);
+    };
+    fit();
+    vv.addEventListener('resize', fit);
+    vv.addEventListener('scroll', fit);
+    return () => {
+      vv.removeEventListener('resize', fit);
+      vv.removeEventListener('scroll', fit);
+    };
+  }, [touch]);
 
   const pending = useRef(new Map<string, { note: Note; timer: number }>());
   const settingsRef = useRef(settings);
@@ -417,6 +445,16 @@ export default function App() {
       .map((n) => ({ path: n.path, count: findMentions(n.content, terms).length }))
       .filter((x) => x.count > 0);
   }, [infoOpen, card, notes, mentionTerms]);
+
+  // 관련 노트: 정보 패널을 열었을 때만, 바뀐 노트만 다시 계산
+  const relatedIndex = useRef<RelatedIndex | null>(null);
+  const curPath = current?.path;
+  const related = useMemo(() => {
+    if (!infoOpen || !curPath) return undefined;
+    relatedIndex.current ??= new RelatedIndex();
+    relatedIndex.current.update(notes);
+    return relatedIndex.current.find(curPath, cards);
+  }, [infoOpen, curPath, notes, cards]);
 
   // 열려 있던 노트가 다른 기기에서 삭제되면 목록으로
   useEffect(() => {
@@ -1127,6 +1165,20 @@ export default function App() {
         </div>
       )}
       {mode === 'edit' && (
+          <input
+          ref={fileInput}
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          onChange={(e) => {
+            const files = [...(e.target.files ?? [])];
+            e.target.value = '';
+            if (files.length) void addFiles(files);
+          }}
+        />
+      )}
+      {mode === 'edit' && !kbBar && (
         <div className="toolbar" onPointerDown={(e) => e.preventDefault()}>
           <button onClick={() => editorRef.current?.wrap('[[', ']]')}>[[링크]]</button>
           <button onClick={() => editorRef.current?.linePrefix('# ')}>제목</button>
@@ -1138,18 +1190,7 @@ export default function App() {
           <button onClick={() => fileInput.current?.click()}>이미지</button>
           <button onClick={() => setPicker('insert')}>템플릿</button>
           <button onClick={() => void splitSelection()}>새 노트로 빼기</button>
-          <input
-            ref={fileInput}
-            type="file"
-            accept="image/*"
-            multiple
-            hidden
-            onChange={(e) => {
-              const files = [...(e.target.files ?? [])];
-              e.target.value = '';
-              if (files.length) void addFiles(files);
-            }}
-          />
+
         </div>
       )}
       <div className="note-body">
@@ -1163,6 +1204,7 @@ export default function App() {
             linkOptions={linkOptions}
             autoFocus={focusBody === current.path}
             onFiles={(f) => void addFiles(f)}
+            onFocusChange={onEditorFocus}
           />
         ) : (
           <Preview
@@ -1179,7 +1221,24 @@ export default function App() {
         )}
         </Suspense>
       </div>
-      {card && (
+      {kbBar && (
+        <div className="kb-bar" role="toolbar" aria-label="입력 도구" onPointerDown={(e) => e.preventDefault()}>
+          <button aria-label="내어쓰기" onClick={() => editorRef.current?.command('outdent')}>⇤</button>
+          <button aria-label="들여쓰기" onClick={() => editorRef.current?.command('indent')}>⇥</button>
+          <button aria-label="할 일" onClick={() => editorRef.current?.command('task')}>☑</button>
+          <button aria-label="링크" onClick={() => editorRef.current?.wrap('[[', ']]')}>[[ ]]</button>
+          <button aria-label="태그" onClick={() => editorRef.current?.insert('#')}>#</button>
+          <button aria-label="목록" onClick={() => editorRef.current?.linePrefix('- ')}>•</button>
+          <button aria-label="왼쪽으로" onClick={() => editorRef.current?.command('left')}>◀</button>
+          <button aria-label="오른쪽으로" onClick={() => editorRef.current?.command('right')}>▶</button>
+          <button aria-label="실행 취소" onClick={() => editorRef.current?.command('undo')}>↶</button>
+          <button aria-label="다시 실행" onClick={() => editorRef.current?.command('redo')}>↷</button>
+          <button aria-label="기한" onClick={() => editorRef.current?.insert(` 📅 ${ymd(new Date())}`)}>📅</button>
+          <button aria-label="이미지" onClick={() => fileInput.current?.click()}>🖼</button>
+          <button aria-label="키보드 내리기" className="kb-close" onClick={() => editorRef.current?.blur()}>⌄</button>
+        </div>
+      )}
+      {card && !kbBar && (
         <Suspense fallback={null}>
         <InfoPanel
           card={card}
@@ -1189,6 +1248,14 @@ export default function App() {
           options={propOptions}
           onProps={(u) => updateProps(current.path, u)}
           onOpen={(p) => void openNote(p)}
+          related={related}
+          onLinkRelated={(target) => {
+            const t = stemOf(target);
+            const label = notes.some((n) => n.path !== target && stemOf(n.path) === t) ? target.replace(/\.md$/i, '') : t;
+            const c = current.content;
+            updateContent(current.path, c + (c === '' || c.endsWith('\n') ? '' : '\n') + `[[${label}]]\n`);
+            showToast(`[[${label}]] 링크를 끝에 걸었습니다`);
+          }}
           onCreate={(t) => void followLink(t)}
           onTag={(t) => {
             setQuery('#' + t);

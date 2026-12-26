@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { GitHubSettings } from '../types';
 import { GitHubRemote } from '../sync/GitHubRemote';
 import { Icon } from './Icon';
+import { ASK_MODELS, type AskConfig } from './AskView';
 
 interface Props {
   settings: GitHubSettings | null;
@@ -12,12 +13,18 @@ interface Props {
   onImport: (file: File) => Promise<string>;
   /** AI 카드 상태 (kb/notes.jsonl) */
   kbInfo?: string | null;
+  /** 앱 안 AI 질문 설정 */
+  ask: AskConfig | null;
+  onSaveAsk: (c: AskConfig | null) => Promise<void>;
   onBack: () => void;
 }
 
 const EMPTY: GitHubSettings = { token: '', owner: '', repo: '', branch: '' };
 
-export function Settings({ settings, noteCount, onSave, onExport, onImport, kbInfo, onBack }: Props) {
+export function Settings({ settings, noteCount, onSave, onExport, onImport, kbInfo, ask, onSaveAsk, onBack }: Props) {
+  const [askKey, setAskKey] = useState(ask?.key ?? '');
+  const [askModel, setAskModel] = useState(ask?.model ?? ASK_MODELS[0].id);
+  const [askMsg, setAskMsg] = useState<string | null>(null);
   const [form, setForm] = useState<GitHubSettings>(settings ?? EMPTY);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -165,6 +172,57 @@ export function Settings({ settings, noteCount, onSave, onExport, onImport, kbIn
             앱은 읽기만 합니다.
           </p>
           <p className="small">{kbInfo ?? '아직 없음'}</p>
+        </section>
+        <section>
+          <h2>AI에게 묻기</h2>
+          <p className="muted small">
+            목록의 "AI에게 묻기"에서 노트를 근거로 Claude에게 질문합니다. 본인의 Anthropic API 키가 필요하고, 사용료는 그 Console 계정에
+            청구됩니다. 키는 이 기기에만 저장되며 동기화·백업에 들어가지 않고, Anthropic API로만 직접 보냅니다.
+            키는 <code>platform.claude.com</code>의 API Keys에서 만들 수 있습니다. 이 앱 전용 키를 만들고 Console에서 월 사용 한도를 정해 두세요.
+          </p>
+          <label>
+            API 키
+            <input
+              type="password"
+              autoComplete="off"
+              value={askKey}
+              onChange={(e) => setAskKey(e.target.value)}
+              placeholder="sk-ant-…"
+            />
+          </label>
+          <label>
+            모델
+            <select value={askModel} onChange={(e) => setAskModel(e.target.value)}>
+              {ASK_MODELS.map((m) => (
+                <option key={m.id} value={m.id}>{m.label}</option>
+              ))}
+            </select>
+          </label>
+          <div className="row">
+            <button
+              className="btn primary"
+              disabled={!askKey.trim()}
+              onClick={async () => {
+                await onSaveAsk({ key: askKey.trim(), model: askModel });
+                setAskMsg('저장했습니다.');
+              }}
+            >
+              저장
+            </button>
+            {ask && (
+              <button
+                className="btn danger"
+                onClick={async () => {
+                  await onSaveAsk(null);
+                  setAskKey('');
+                  setAskMsg('키를 지웠습니다.');
+                }}
+              >
+                키 지우기
+              </button>
+            )}
+          </div>
+          {askMsg && <p className="ok">{askMsg}</p>}
         </section>
         <section>
           <h2>도움말</h2>

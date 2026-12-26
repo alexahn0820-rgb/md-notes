@@ -208,6 +208,17 @@ export function InfoPanel(p: Props) {
         )}
       </div>
 
+      {card.wikiRefs.length > 0 && (
+        <div className="card-section">
+          <h3>이 노트를 다룬 위키</h3>
+          <div className="chips">
+            {card.wikiRefs.map((path) => (
+              <button key={path} className="chip wiki" onClick={() => p.onOpen(path)}>{stemOf(path).replace(/ \(위키\)$/, '')}</button>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="card-section">
         <h3>백링크 (이 노트를 링크한 노트)</h3>
         {card.backlinks.length ? (

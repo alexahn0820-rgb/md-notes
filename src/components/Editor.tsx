@@ -1,9 +1,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import { Annotation, EditorState } from '@codemirror/state';
+import { Annotation, Compartment, EditorState } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, keymap, placeholder, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { RangeSetBuilder } from '@codemirror/state';
 import { cursorCharLeft, cursorCharRight, defaultKeymap, history, historyKeymap, indentLess, indentMore, indentWithTab, redo, undo } from '@codemirror/commands';
-import { markdown } from '@codemirror/lang-markdown';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { livePreview } from './livePreview';
 import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
 import {
   autocompletion,
@@ -13,6 +14,8 @@ import {
   type CompletionContext,
   type CompletionResult,
 } from '@codemirror/autocomplete';
+
+import { NEW_TABLE, cellIndexAt, cellStart, editTable, findTable, type TableOp } from '../lib/table';
 
 const External = Annotation.define<boolean>();
 
@@ -38,6 +41,8 @@ export interface EditorHandle {
   command(name: 'indent' | 'outdent' | 'undo' | 'redo' | 'left' | 'right' | 'task'): void;
   /** 키보드 내리기 */
   blur(): void;
+  /** 표 넣기, 또는 커서가 있는 표에 행·열 추가·삭제, 줄 맞춤 */
+  table(op: TableOp | 'insert'): void;
 }
 
 interface Props {
@@ -50,6 +55,25 @@ interface Props {
   onFiles?: (files: File[]) => void;
   /** 편집기에 커서가 들어가거나 나갈 때 (휴대폰 도구줄) */
   onFocusChange?: (focused: boolean) => void;
+  /** 커서가 표 안에 들어가거나 나올 때 (표 도구 버튼) */
+  onTableChange?: (inTable: boolean) => void;
+  /** 실시간 미리보기 (커서 없는 줄을 꾸민 모양으로) */
+  live?: boolean;
+}
+
+/** 커서가 있는 표의 줄 범위 (0부터, 끝은 포함 안 함). 근처 줄만 본다 */
+function tableAt(state: EditorState): { start: number; end: number } | null {
+  const doc = state.doc;
+  const n = doc.lineAt(state.selection.main.head).number;
+  if (!doc.line(n).text.trim().startsWith('|')) return null;
+  let a = n;
+  while (a > 1 && doc.line(a - 1).text.trim().startsWith('|')) a--;
+  let b = n;
+  while (b < doc.lines && doc.line(b + 1).text.trim().startsWith('|')) b++;
+  const lines: string[] = [];
+  for (let i = a; i <= b; i++) lines.push(doc.line(i).text);
+  const t = findTable(lines, n - a);
+  return t ? { start: a - 1 + t.start, end: a - 1 + t.end } : null;
 }
 
 /** 할 일 줄 만들기·체크·해제: 일반 줄 → "- [ ] ", "- [ ]" ↔ "- [x]" */
@@ -138,13 +162,23 @@ const theme = EditorView.theme({
 });
 
 export const Editor = forwardRef<EditorHandle, Props>(function Editor(
-  { docKey, value, onChange, linkOptions, autoFocus, onFiles, onFocusChange },
+  { docKey, value, onChange, linkOptions, autoFocus, onFiles, onFocusChange, onTableChange, live },
   ref,
 ) {
   const onFilesRef = useRef(onFiles);
   onFilesRef.current = onFiles;
   const onFocusRef = useRef(onFocusChange);
   onFocusRef.current = onFocusChange;
+  const onTableRef = useRef(onTableChange);
+  onTableRef.current = onTableChange;
+  const inTableRef = useRef(false);
+  const liveSlot = useRef(new Compartment());
+  const liveRef = useRef(live);
+  useEffect(() => {
+    if (liveRef.current === live) return;
+    liveRef.current = live;
+    viewRef.current?.dispatch({ effects: liveSlot.current.reconfigure(live ? livePreview : []) });
+  }, [live]);
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -160,7 +194,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(
         extensions: [
           history(),
           closeBrackets(),
-          markdown(),
+          markdown({ base: markdownLanguage }),
+          liveSlot.current.of(live ? livePreview : []),
           frontmatterStyle,
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           EditorView.lineWrapping,
@@ -187,6 +222,13 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(
           }),
           EditorView.updateListener.of((u) => {
             if (u.focusChanged) onFocusRef.current?.(u.view.hasFocus);
+            if (u.selectionSet || u.docChanged) {
+              const t = tableAt(u.state) !== null;
+              if (t !== inTableRef.current) {
+                inTableRef.current = t;
+                onTableRef.current?.(t);
+              }
+            }
             if (u.docChanged && !u.transactions.some((t) => t.annotation(External))) {
               onChangeRef.current(u.state.doc.toString());
             }
@@ -281,6 +323,36 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor(
     },
     blur() {
       viewRef.current?.contentDOM.blur();
+    },
+    table(op) {
+      const view = viewRef.current;
+      if (!view) return;
+      const state = view.state;
+      const head = state.selection.main.head;
+      const line = state.doc.lineAt(head);
+      if (op === 'insert') {
+        const before = line.text.trim() ? '\n\n' : line.number > 1 && state.doc.line(line.number - 1).text.trim() ? '\n' : '';
+        const insert = before + NEW_TABLE;
+        const from = line.text.trim() ? line.to : line.from;
+        // 커서는 첫 머리칸 ("항목")을 선택해 바로 고쳐 쓰게
+        const start = from + before.length + 2;
+        view.dispatch({ changes: { from, to: line.text.trim() ? line.to : line.to, insert }, selection: { anchor: start, head: start + 2 } });
+        view.focus();
+        return;
+      }
+      const t = tableAt(state);
+      if (!t) return;
+      const lines = [];
+      for (let n = t.start; n < t.end; n++) lines.push(state.doc.line(n + 1).text);
+      const r = editTable(lines, line.number - 1 - t.start, cellIndexAt(line.text, head - line.from), op);
+      const from = state.doc.line(t.start + 1).from;
+      const to = state.doc.line(t.end).to;
+      const text = r.lines.join('\n');
+      let anchor = from;
+      for (let i = 0; i < r.row; i++) anchor += r.lines[i].length + 1;
+      anchor += cellStart(r.lines[r.row], r.col);
+      view.dispatch({ changes: { from, to, insert: text }, selection: { anchor } });
+      view.focus();
     },
     replaceSelection(text) {
       const view = viewRef.current;

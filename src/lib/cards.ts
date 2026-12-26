@@ -24,8 +24,10 @@ export interface NoteCard {
   links: string[];
   /** 이 노트가 링크했지만 아직 없는 대상 */
   missing: string[];
-  /** 이 노트를 링크하는 노트 경로 */
+  /** 이 노트를 링크하는 노트 경로 (AI 위키는 빼고) */
   backlinks: string[];
+  /** 이 노트를 근거로 쓴 AI 위키 문서 */
+  wikiRefs: string[];
 
   // ---- 속성 (노트 맨 위) ----
   id?: string;
@@ -188,6 +190,7 @@ export function buildNoteCards(
       links: [...links],
       missing: [...missing],
       backlinks: [],
+      wikiRefs: [],
       id: meta.id || undefined,
       aliases: aliasMap.get(note.path) ?? [],
       type: meta.type || undefined,
@@ -215,7 +218,13 @@ export function buildNoteCards(
     cards.set(note.path, card);
   }
   for (const card of cards.values()) {
-    for (const to of card.links) cards.get(to)?.backlinks.push(card.path);
+    const wiki = card.path.startsWith('wiki/');
+    for (const to of card.links) {
+      const t = cards.get(to);
+      if (!t) continue;
+      if (wiki && !to.startsWith('wiki/')) t.wikiRefs.push(card.path);
+      else t.backlinks.push(card.path);
+    }
   }
   return cards;
 }

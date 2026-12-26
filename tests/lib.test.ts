@@ -565,3 +565,113 @@ describe('관련 노트', () => {
     expect(idx.find('a.md', cards).map((x) => x.path)).toContain('d.md');
   });
 });
+
+describe('위키와 AI 그래프', () => {
+  it('위키가 건 링크는 백링크가 아니라 wikiRefs로 간다', () => {
+    const cs = buildNoteCards([note('a.md', '[[b]]'), note('b.md', ''), note('wiki/김철수 (위키).md', '---\nai: generated\n---\n[[b]] [[a]]')]);
+    expect(cs.get('b.md')!.backlinks).toEqual(['a.md']);
+    expect(cs.get('b.md')!.wikiRefs).toEqual(['wiki/김철수 (위키).md']);
+  });
+  it('위키 경로 규칙이 노트 저장소 도구와 같다', async () => {
+    const { wikiPathOf } = await import('../src/lib/paths');
+    expect(wikiPathOf('김철수')).toBe('wiki/김철수 (위키).md');
+    expect(wikiPathOf('A/B: "C"')).toBe('wiki/A B C (위키).md');
+  });
+  it('kb/graph.json의 주제 노드를 그래프에 더한다', async () => {
+    const { parseKbGraph } = await import('../src/sync/extras');
+    const g = parseKbGraph(JSON.stringify({ nodes: [{ id: 'a.md', kind: 'note', title: 'a' }, { id: 'tag:x', kind: 'tag', title: 'x' }, { id: 'bad' }], edges: [{ from: 'a.md', to: 'tag:x', type: 'tag' }, { from: 'b.md', to: 'tag:x' }, { from: 1 }] }), 's1');
+    expect(g.nodes).toHaveLength(2);
+    expect(g.edges).toHaveLength(2);
+    const cs = buildNoteCards([note('a.md', ''), note('b.md', '')]);
+    const graph = buildGraph(cs, { extra: g });
+    expect(graph.nodes.find((n) => n.id === 'tag:x')).toMatchObject({ kind: 'tag', label: 'x', degree: 2 });
+    expect(graph.edges).toHaveLength(2);
+    expect(buildGraph(cs).nodes).toHaveLength(2);
+  });
+});
+
+describe('수식 문법', () => {
+  const r = (md: string) => renderMarkdown(md, () => true);
+  it('$$ 블록과 $ 글 안 수식을 표시한다', () => {
+    expect(r('$$\nE = mc^2\n$$')).toContain('<div class="math math-block" data-tex="E = mc^2">');
+    expect(r('넓이는 $\\pi r^2$ 이다')).toContain('<span class="math math-inline" data-tex="\\pi r^2">');
+  });
+  it('돈 표기는 수식이 아니다', () => {
+    expect(r('가격은 $5와 $10 사이')).not.toContain('math');
+    expect(r('$ 5 $')).not.toContain('math');
+  });
+  it('코드 안의 $는 그대로', () => {
+    expect(r('`$x$`')).not.toContain('math');
+    expect(r('```\n$$a$$\n```')).not.toContain('math-block');
+  });
+  it('수식 안의 < > 는 이스케이프한다', () => {
+    expect(r('$a<b$')).toContain('data-tex="a&lt;b"');
+  });
+});
+
+describe('표 편집', () => {
+  const T = ['| 이름 | 나이 |', '| --- | ---: |', '| 철수 | 30 |'];
+  it('표 범위를 찾는다 (구분줄이 있어야 표)', async () => {
+    const { findTable } = await import('../src/lib/table');
+    expect(findTable(['글', ...T, '끝'], 2)).toEqual({ start: 1, end: 4 });
+    expect(findTable(['| a |', '| b |'], 0)).toBeNull();
+    expect(findTable(['글'], 0)).toBeNull();
+  });
+  it('한글 폭을 2칸으로 계산해 줄을 맞추고 정렬을 지킨다', async () => {
+    const { formatTable } = await import('../src/lib/table');
+    expect(formatTable(['|이름|나이|', '|-|-:|', '|김철수|7|', '|a|'])).toEqual([
+      '| 이름   | 나이 |',
+      '| ------ | ---: |',
+      '| 김철수 |    7 |',
+      '| a      |      |',
+    ]);
+  });
+  it('행·열 추가와 삭제, 커서 위치', async () => {
+    const { editTable } = await import('../src/lib/table');
+    const row = editTable(T, 2, 0, 'row');
+    expect(row.lines).toHaveLength(4);
+    expect(row.row).toBe(3);
+    const fromHeader = editTable(T, 0, 0, 'row');
+    expect(fromHeader.row).toBe(2);
+    const col = editTable(T, 2, 0, 'col');
+    expect(col.lines[0]).toMatch(/^\| 이름 \|\s+\| 나이 \|$/);
+    expect(col.col).toBe(1);
+    expect(editTable(T, 2, 1, 'delcol').lines[2]).toBe('| 철수 |');
+    expect(editTable(T, 2, 0, 'delrow').lines).toHaveLength(2);
+    expect(editTable(T, 0, 0, 'delrow').lines).toHaveLength(3);
+  });
+  it('이스케이프된 | 는 칸을 나누지 않는다', async () => {
+    const { parseRow, cellIndexAt } = await import('../src/lib/table');
+    expect(parseRow('| a \\| b | c |')).toEqual(['a \\| b', 'c']);
+    expect(cellIndexAt('| a | b |', 6)).toBe(1);
+  });
+});
+
+describe('AI에게 묻기: 노트 고르기', () => {
+  const ns = [
+    note('회의.md', '---\npeople: [김철수]\n---\nA사 단가 협상, 계약 일정'),
+    note('일기.md', '---\nai: false\n---\n김철수 단가 비밀'),
+    note('여행.md', '제주도 여행 계획'),
+    note('templates/회의록.md', '단가 템플릿'),
+    note('wiki/김철수 (위키).md', '---\nai: generated\n---\n김철수 정리 [[회의]]'),
+  ];
+  const cards = buildNoteCards(ns);
+  it('질문과 관련된 노트를 고르고 ai: false·템플릿은 빼며 위키를 앞에 둔다', async () => {
+    const { pickSources } = await import('../src/lib/ask');
+    const r = pickSources('김철수와 단가 얘기는?', ns, cards).map((s) => s.path);
+    expect(r).toContain('회의.md');
+    expect(r).toContain('wiki/김철수 (위키).md');
+    expect(r).not.toContain('일기.md');
+    expect(r).not.toContain('templates/회의록.md');
+    expect(r).not.toContain('여행.md');
+  });
+  it('보낼 자료에 ai: false 노트가 목록에도 들어가지 않는다', async () => {
+    const { pickSources, buildContext } = await import('../src/lib/ask');
+    const sources = pickSources('단가', ns, cards);
+    const ctx = buildContext(sources, new Map(ns.map((n) => [n.path, n])), cards);
+    expect(ctx).toContain('<note path="회의.md"');
+    expect(ctx).not.toContain('비밀');
+    expect(ctx).not.toContain('일기');
+    expect(ctx).toContain('여행');
+  });
+});

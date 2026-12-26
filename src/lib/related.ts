@@ -96,7 +96,7 @@ export class RelatedIndex {
 
     const out: Related[] = [];
     for (const [p, c] of cards) {
-      if (linked.has(p) || p.startsWith('templates/')) continue;
+      if (linked.has(p) || p.startsWith('templates/') || p.startsWith('wiki/')) continue;
       const v = this.vecs.get(p);
       if (!v) continue;
       const reasons: string[] = [];

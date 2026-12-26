@@ -57,3 +57,9 @@ export function conflictPath(path: string, date: Date, exists: (p: string) => bo
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
 /** 이미지 첨부 경로인지 */
 export const isImagePath = (p: string) => IMAGE_EXT.test(p.split(/[?#]/)[0]);
+
+/** AI가 만든 위키 문서 (wiki/…) */
+export const isWikiPath = (p: string) => p.startsWith('wiki/');
+/** 위키 문서 경로: 주제 이름 → wiki/<이름> (위키).md (my-notes의 tools/kb.mjs와 같은 규칙) */
+export const wikiPathOf = (name: string) =>
+  `wiki/${name.replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)} (위키).md`;

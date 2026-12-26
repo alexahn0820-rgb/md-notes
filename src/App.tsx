@@ -3,14 +3,15 @@ import type { GitHubSettings, Note, SyncBase, TrashItem } from './types';
 import { IndexedDBStorage } from './storage/IndexedDBStorage';
 import { SyncEngine } from './sync/SyncEngine';
 import { GitHubRemote } from './sync/GitHubRemote';
-import { attachmentPath, pendingAttachments, syncExtras, type KbState } from './sync/extras';
+import { attachmentPath, pendingAttachments, syncExtras, type KbGraph, type KbState } from './sync/extras';
 import type { EditorHandle, LinkOption } from './components/Editor';
 import type { TriageInput } from './components/Panels';
+import type { AskConfig } from './components/AskView';
 import { Icon } from './components/Icon';
 import { TYPE_PRESETS, type PropOptions } from './lib/props';
 import { rewriteLinks } from './lib/links';
 import { buildNoteCards, makeResolver, type AiCard, type NoteCard } from './lib/cards';
-import { folderOf, isImagePath, quickMemoPath, stemOf, titleOf, toNotePath, uniquePath } from './lib/paths';
+import { folderOf, isImagePath, isWikiPath, quickMemoPath, stemOf, titleOf, toNotePath, uniquePath, wikiPathOf } from './lib/paths';
 import { displayDate, newNoteContent, splitFrontmatter, updateFrontmatter, type PropValue } from './lib/frontmatter';
 import { previewLine, searchNotes } from './lib/search';
 import { findMentions, linkMentions, type MentionTerm } from './lib/mentions';
@@ -45,6 +46,8 @@ const TagsView = lazy(() => loadPanels().then((m) => ({ default: m.TagsView })))
 const TrashView = lazy(() => loadPanels().then((m) => ({ default: m.TrashView })));
 const QuickSwitcher = lazy(() => loadPanels().then((m) => ({ default: m.QuickSwitcher })));
 const TemplatePicker = lazy(() => loadPanels().then((m) => ({ default: m.TemplatePicker })));
+const WikiView = lazy(() => loadPanels().then((m) => ({ default: m.WikiView })));
+const AskView = lazy(() => import('./components/AskView').then((m) => ({ default: m.AskView })));
 
 const storage = new IndexedDBStorage();
 const SAVE_DELAY = 500;
@@ -52,8 +55,10 @@ const SYNC_AFTER_EDIT = 5000;
 /** 앱을 켜 두는 동안 다른 기기의 변경을 받아 오는 간격 */
 const SYNC_INTERVAL = 3 * 60_000;
 const TRASH_DAYS = 30;
+/** 목록을 한 번에 그리는 노트 수 */
+const LIST_PAGE = 150;
 
-type View = 'list' | 'note' | 'graph' | 'settings' | 'inbox' | 'tasks' | 'tags' | 'trash';
+type View = 'list' | 'note' | 'graph' | 'settings' | 'inbox' | 'tasks' | 'tags' | 'trash' | 'wiki' | 'ask';
 type SyncState = 'idle' | 'syncing' | 'done' | 'error' | 'offline';
 type SortMode = 'updated' | 'created' | 'title';
 interface NavState {
@@ -112,6 +117,8 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [trash, setTrash] = useState<TrashItem[]>([]);
   const [kb, setKb] = useState<KbState | null>(null);
+  const [kbGraph, setKbGraph] = useState<KbGraph | null>(null);
+  const [askConfig, setAskConfig] = useState<AskConfig | null>(null);
   const [saved, setSaved] = useState<SavedSearch[]>([]);
   const [sort, setSort] = useState<SortMode>(() => loadPref('sort', 'updated'));
   const [folder, setFolder] = useState<string>(() => loadPref('folder', ''));
@@ -128,6 +135,19 @@ export default function App() {
     else typingTimer.current = window.setTimeout(() => setTyping(false), 150);
   }, []);
   const kbBar = touch && typing && mode === 'edit';
+  const [inTable, setInTable] = useState(false);
+  /** 실시간 미리보기 (기기별 설정) */
+  const [live, setLive] = useState<boolean>(() => loadPref('live', false));
+  useEffect(() => savePref('live', live), [live]);
+  const tableTools = inTable && mode === 'edit' && (
+    <>
+      <button className="tbl" onClick={() => editorRef.current?.table('row')}>행+</button>
+      <button className="tbl" onClick={() => editorRef.current?.table('col')}>열+</button>
+      <button className="tbl" onClick={() => editorRef.current?.table('delrow')}>행−</button>
+      <button className="tbl" onClick={() => editorRef.current?.table('delcol')}>열−</button>
+      <button className="tbl" onClick={() => editorRef.current?.table('format')}>표 맞춤</button>
+    </>
+  );
   // iPhone은 키보드가 올라와도 화면 높이가 줄지 않아서, 보이는 높이에 앱을 맞춘다 (도구줄이 키보드 바로 위에 오게)
   useEffect(() => {
     const vv = window.visualViewport;
@@ -216,7 +236,10 @@ export default function App() {
       const r = await engine.sync();
       // AI 카드(kb/notes.jsonl) 받기
       const x = await syncExtras(storage, remote, { upload: false });
-      if (x.kbChanged) setKb((await storage.getSetting<KbState>('kb')) ?? null);
+      if (x.kbChanged) {
+        setKb((await storage.getSetting<KbState>('kb')) ?? null);
+        setKbGraph((await storage.getSetting<KbGraph>('kbGraph')) ?? null);
+      }
       await reload();
       lastSync.current = Date.now();
       if (r.stale && staleRetry.current < 2) {
@@ -260,6 +283,8 @@ export default function App() {
     void (async () => {
       setSettings((await storage.getSetting<GitHubSettings>('github')) ?? null);
       setKb((await storage.getSetting<KbState>('kb')) ?? null);
+      setKbGraph((await storage.getSetting<KbGraph>('kbGraph')) ?? null);
+      setAskConfig((await storage.getSetting<AskConfig>('anthropic')) ?? null);
       setSaved((await storage.getSetting<SavedSearch[]>('savedSearches')) ?? []);
       // 30일 지난 휴지통 비우기
       const limit = Date.now() - TRASH_DAYS * 86400000;
@@ -378,7 +403,8 @@ export default function App() {
   const inFolder = useCallback((p: string) => !folder || p.startsWith(folder + '/'), [folder]);
 
   const sortedNotes = useMemo(() => {
-    const list = notes.filter((n) => inFolder(n.path));
+    // AI 위키는 위키 화면에서 본다 (폴더로 wiki를 고르면 목록에도 보인다)
+    const list = notes.filter((n) => inFolder(n.path) && (!isWikiPath(n.path) || folder.startsWith('wiki')));
     const key = (n: Note) => {
       const c = cards.get(n.path);
       if (sort === 'title') return titleOf(n.path);
@@ -395,13 +421,23 @@ export default function App() {
       return ka < kb2 ? 1 : ka > kb2 ? -1 : 0;
     });
     return list;
-  }, [notes, cards, sort, inFolder]);
+  }, [notes, cards, sort, inFolder, folder]);
 
   const results = useMemo(
     () => (query.trim() ? searchNotes(notes, query, cards).filter((h) => inFolder(h.note.path)) : null),
     [notes, query, cards, inFolder],
   );
 
+  const wikiPages = useMemo(
+    () =>
+      notes
+        .filter((n) => isWikiPath(n.path))
+        .map((n) => {
+          const c = cards.get(n.path);
+          return { path: n.path, title: titleOf(n.path).replace(/ \(위키\)$/, ''), summary: c?.summary ?? '', notes: c?.links.filter((l) => !isWikiPath(l)).length ?? 0 };
+        }),
+    [notes, cards],
+  );
   const inboxCount = useMemo(() => paths.filter((p) => p.startsWith('inbox/')).length, [paths]);
   const openTasks = useMemo(() => [...cards.values()].reduce((n, c) => n + c.tasks.open, 0), [cards]);
 
@@ -441,7 +477,7 @@ export default function App() {
     if (!infoOpen || !card) return [];
     const terms = mentionTerms.filter((t) => t.target === card.path);
     return notes
-      .filter((n) => n.path !== card.path)
+      .filter((n) => n.path !== card.path && !isWikiPath(n.path))
       .map((n) => ({ path: n.path, count: findMentions(n.content, terms).length }))
       .filter((x) => x.count > 0);
   }, [infoOpen, card, notes, mentionTerms]);
@@ -479,7 +515,7 @@ export default function App() {
     async (path: string, opts?: { replace?: boolean; line?: number; heading?: string }) => {
       await flushAll();
       const next: NavState = { view: 'note', path, line: opts?.line, heading: opts?.heading };
-      if (opts?.heading) setMode('preview');
+      if (opts?.heading || isWikiPath(path)) setMode('preview');
       if (opts?.replace) {
         history.replaceState(next, '');
         setNav(next);
@@ -847,6 +883,7 @@ export default function App() {
         await storage.clearBases();
         await storage.setSetting('kb', null);
         setKb(null);
+        setKbGraph(null);
       }
       await storage.setSetting('github', s);
       setSettings(s);
@@ -1011,7 +1048,22 @@ export default function App() {
     </button>
   );
 
-  const listItems = results ?? sortedNotes.map((note) => ({ note, snippet: cards.get(note.path)?.summary ?? previewLine(note.content), terms: [] as string[] }));
+  const listItems = useMemo(
+    () => results ?? sortedNotes.map((note) => ({ note, snippet: cards.get(note.path)?.summary ?? previewLine(note.content), terms: [] as string[] })),
+    [results, sortedNotes, cards],
+  );
+  // 노트가 많아도 버벅이지 않게 처음엔 일부만 그리고, 끝에 닿으면 더 그린다
+  const [listLimit, setListLimit] = useState(LIST_PAGE);
+  useEffect(() => setListLimit(LIST_PAGE), [query, folder, sort]);
+  const listEnd = useRef<HTMLLIElement>(null);
+  const moreToShow = listItems.length > listLimit;
+  useEffect(() => {
+    const el = listEnd.current;
+    if (!el || !moreToShow) return;
+    const io = new IntersectionObserver(([e]) => e.isIntersecting && setListLimit((l) => l + LIST_PAGE), { rootMargin: '800px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [moreToShow, listLimit]);
 
   const list = (
     <div className="panel list-panel">
@@ -1044,9 +1096,11 @@ export default function App() {
       </div>
       <div className="nav-chips">
         <button className="chip" onClick={() => void openDaily(new Date())}>오늘</button>
+        <button className="chip ask" onClick={() => go({ view: 'ask' })}>AI에게 묻기</button>
         <button className="chip" onClick={() => go({ view: 'inbox' })}>인박스 {inboxCount || ''}</button>
         <button className="chip" onClick={() => go({ view: 'tasks' })}>할 일 {openTasks || ''}</button>
         <button className="chip" onClick={() => go({ view: 'tags' })}>태그</button>
+        {wikiPages.length > 0 && <button className="chip" onClick={() => go({ view: 'wiki' })}>위키 {wikiPages.length - (wikiPages.some((w) => w.path === 'wiki/위키 목차.md') ? 1 : 0) || ''}</button>}
         <button className="chip" onClick={() => go({ view: 'trash' })}>휴지통 {trash.length || ''}</button>
         {saved.map((s) => (
           <span key={s.name} className={`chip saved ${query === s.query ? 'on' : ''}`}>
@@ -1069,7 +1123,7 @@ export default function App() {
         </select>
       </div>
       <ul className="note-list">
-        {listItems.map(({ note, snippet, terms }) => {
+        {listItems.slice(0, listLimit).map(({ note, snippet, terms }) => {
           const c = cards.get(note.path);
           return (
             <li key={note.path}>
@@ -1102,6 +1156,13 @@ export default function App() {
             아직 노트가 없습니다.
             <br />
             아래 + 버튼으로 첫 노트를 만드세요.
+          </li>
+        )}
+        {moreToShow && (
+          <li ref={listEnd} className="list-more">
+            <button className="btn link" onClick={() => setListLimit((l) => l + LIST_PAGE)}>
+              {listItems.length - listLimit}개 더 보기
+            </button>
           </li>
         )}
         {results && !results.length && <li className="empty">"{query}" 검색 결과가 없습니다.</li>}
@@ -1157,6 +1218,9 @@ export default function App() {
           <Icon name="trash" size={20} />
         </button>
       </header>
+      {isWikiPath(current.path) && (
+        <div className="ai-banner">AI가 노트를 모아 만든 위키입니다. 고쳐도 다음 정리 때 다시 쓰입니다. 원문은 아래 [[링크]]의 노트에 있습니다.</div>
+      )}
       {day && (
         <div className="day-nav">
           <button onClick={() => void openDaily(shiftDays(day, -1), true)}>◀ 전날</button>
@@ -1187,7 +1251,10 @@ export default function App() {
           <button onClick={() => editorRef.current?.insert(` 📅 ${ymd(new Date())}`)}>기한</button>
           <button onClick={() => editorRef.current?.wrap('**', '**')}>굵게</button>
           <button onClick={() => editorRef.current?.wrap('`', '`')}>코드</button>
+          <button className={live ? 'on' : ''} onClick={() => setLive(!live)} title="커서가 없는 줄을 꾸민 모양으로 보여 줍니다">실시간</button>
+          {tableTools}
           <button onClick={() => fileInput.current?.click()}>이미지</button>
+          <button onClick={() => editorRef.current?.table('insert')}>표</button>
           <button onClick={() => setPicker('insert')}>템플릿</button>
           <button onClick={() => void splitSelection()}>새 노트로 빼기</button>
 
@@ -1205,6 +1272,8 @@ export default function App() {
             autoFocus={focusBody === current.path}
             onFiles={(f) => void addFiles(f)}
             onFocusChange={onEditorFocus}
+            onTableChange={setInTable}
+            live={live}
           />
         ) : (
           <Preview
@@ -1223,6 +1292,7 @@ export default function App() {
       </div>
       {kbBar && (
         <div className="kb-bar" role="toolbar" aria-label="입력 도구" onPointerDown={(e) => e.preventDefault()}>
+          {tableTools}
           <button aria-label="내어쓰기" onClick={() => editorRef.current?.command('outdent')}>⇤</button>
           <button aria-label="들여쓰기" onClick={() => editorRef.current?.command('indent')}>⇥</button>
           <button aria-label="할 일" onClick={() => editorRef.current?.command('task')}>☑</button>
@@ -1307,7 +1377,21 @@ export default function App() {
 
   const main =
     nav.view === 'graph' ? (
-      <GraphView key={nav.path ?? ''} cards={cards} center={nav.path} onOpen={(p) => openFromPanel(p)} onBack={back} />
+      <GraphView
+        key={nav.path ?? ''}
+        cards={cards}
+        center={nav.path}
+        onOpen={(p) => openFromPanel(p)}
+        onBack={back}
+        kbGraph={kbGraph}
+        onTopic={(t) => {
+          // 위키가 있으면 위키로, 없으면 그 주제로 검색
+          const w = wikiPathOf(t.label);
+          if (notesByPath.has(w)) return void openNote(w);
+          setQuery(t.kind === 'tag' ? `#${t.label}` : t.kind === 'person' ? `people:"${t.label}"` : t.kind === 'project' ? `project:"${t.label}"` : `"${t.label}"`);
+          go({ view: 'list' });
+        }}
+      />
     ) : nav.view === 'settings' ? (
       <Settings
         settings={settings}
@@ -1317,6 +1401,11 @@ export default function App() {
         onImport={importZip}
         onBack={back}
         kbInfo={kb ? `AI 카드 ${kb.cards.length}개 (kb/notes.jsonl)` : null}
+        ask={askConfig}
+        onSaveAsk={async (c) => {
+          await storage.setSetting('anthropic', c);
+          setAskConfig(c);
+        }}
       />
     ) : nav.view === 'inbox' ? (
       <InboxView
@@ -1337,6 +1426,19 @@ export default function App() {
           back();
         }}
         onRename={renameTagAll}
+        onBack={back}
+      />
+    ) : nav.view === 'wiki' ? (
+      <WikiView pages={wikiPages} onOpen={(p) => void openNote(p)} onGraph={() => go({ view: 'graph' })} onBack={back} />
+    ) : nav.view === 'ask' ? (
+      <AskView
+        notes={notes}
+        cards={cards}
+        config={askConfig}
+        previewContext={previewContext}
+        onLink={(t) => void followLink(t)}
+        onOpen={(p) => void openNote(p)}
+        onSettings={() => go({ view: 'settings' })}
         onBack={back}
       />
     ) : nav.view === 'trash' ? (

@@ -11,6 +11,7 @@
     "icons": "node scripts/make-icons.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-markdown": "^6.5.3",
@@ -20,7 +21,9 @@
     "dompurify": "^3.5.1",
     "fflate": "^0.8.4",
     "idb": "^8.0.4",
+    "katex": "^0.19.2",
     "marked": "^18.4.2",
+    "mermaid": "^13.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

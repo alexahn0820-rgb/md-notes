@@ -11,6 +11,31 @@ export interface ExtraRemote {
 }
 
 export const KB_CARDS = 'kb/notes.jsonl';
+export const KB_GRAPH = 'kb/graph.json';
+
+/** kb/graph.json: 노트·태그·사람·개체·프로젝트 그래프 (my-notes의 tools/kb.mjs가 만든다) */
+export interface KbGraphNode {
+  id: string;
+  kind: 'note' | 'tag' | 'person' | 'entity' | 'project';
+  title: string;
+}
+export interface KbGraph {
+  sha: string;
+  nodes: KbGraphNode[];
+  edges: { from: string; to: string; type: string }[];
+}
+
+export function parseKbGraph(text: string, sha: string): KbGraph {
+  const v = JSON.parse(text);
+  const kinds = new Set(['note', 'tag', 'person', 'entity', 'project']);
+  const nodes = (Array.isArray(v?.nodes) ? v.nodes : []).filter(
+    (n: KbGraphNode) => n && typeof n.id === 'string' && typeof n.title === 'string' && kinds.has(n.kind),
+  );
+  const edges = (Array.isArray(v?.edges) ? v.edges : []).filter(
+    (e: { from: unknown; to: unknown }) => e && typeof e.from === 'string' && typeof e.to === 'string',
+  );
+  return { sha, nodes: nodes.map(({ id, kind, title }: KbGraphNode) => ({ id, kind, title })), edges: edges.map(({ from, to, type }: KbGraph['edges'][0]) => ({ from, to, type: String(type ?? '') })) };
+}
 
 export interface KbState {
   sha: string;
@@ -84,6 +109,21 @@ export async function syncExtras(storage: StorageAdapter, remote: ExtraRemote, o
     }
   } else if (!sha && cur) {
     await storage.setSetting('kb', null);
+    kbChanged = true;
+  }
+  // kb/graph.json
+  const gsha = remote.others.get(KB_GRAPH);
+  const gcur = await storage.getSetting<KbGraph>('kbGraph');
+  if (gsha && gsha !== gcur?.sha) {
+    try {
+      const text = new TextDecoder().decode(await remote.readRaw(KB_GRAPH));
+      await storage.setSetting<KbGraph>('kbGraph', parseKbGraph(text, gsha));
+      kbChanged = true;
+    } catch (e) {
+      errors.push({ path: KB_GRAPH, message: e instanceof Error ? e.message : String(e) });
+    }
+  } else if (!gsha && gcur) {
+    await storage.setSetting('kbGraph', null);
     kbChanged = true;
   }
   return { uploaded, kbChanged, errors };

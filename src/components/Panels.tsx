@@ -412,3 +412,61 @@ export function TemplatePicker({
     </div>
   );
 }
+
+// ---------------------------------------------------------------- 위키 (AI가 만든 주제 문서)
+
+export function WikiView({
+  pages,
+  onOpen,
+  onGraph,
+  onBack,
+}: {
+  pages: { path: string; title: string; summary: string; notes: number }[];
+  onOpen: (path: string) => void;
+  onGraph?: () => void;
+  onBack: () => void;
+}) {
+  const [q, setQ] = useState('');
+  const index = pages.find((p) => p.path === 'wiki/위키 목차.md');
+  const list = pages
+    .filter((p) => p !== index)
+    .filter((p) => !q.trim() || p.title.toLowerCase().includes(q.trim().toLowerCase()) || toChosung(p.title).includes(q.trim()))
+    .sort((a, b) => b.notes - a.notes || a.title.localeCompare(b.title, 'ko'));
+  return (
+    <div className="panel side-panel">
+      <PanelHead
+        title={`위키 (${pages.length - (index ? 1 : 0)})`}
+        onBack={onBack}
+        right={onGraph && <button className="icon-btn text" onClick={onGraph}>그래프</button>}
+      />
+      <div className="side-body">
+        <p className="muted small">
+          여러 노트에 걸친 주제(프로젝트·사람·회사·태그)를 AI가 노트를 근거로 정리한 문서입니다. 매일 새벽 노트 저장소에서 다시 만들어지므로, 고친 내용은 다음 정리 때 덮어써집니다.
+        </p>
+        {pages.length === 0 ? (
+          <p className="empty">아직 위키가 없습니다. 같은 사람·주제가 두 개 이상의 노트에 나오면 노트 저장소의 AI 정리 작업이 만듭니다.</p>
+        ) : (
+          <>
+            {index && (
+              <button className="btn" onClick={() => onOpen(index.path)}>
+                위키 목차 보기
+              </button>
+            )}
+            <input className="side-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="주제 찾기" />
+            <ul className="wiki-list">
+              {list.map((p) => (
+                <li key={p.path}>
+                  <button onClick={() => onOpen(p.path)}>
+                    <strong>{p.title}</strong>
+                    <span className="muted small"> · 노트 {p.notes}개</span>
+                    <div className="muted small">{p.summary}</div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

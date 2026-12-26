@@ -1,69 +1,62 @@
-# MD 노트 (시제품)
+# MD 노트
 
-`마크다운 노트 앱 개발 계획서.md`의 시제품 범위를 구현한 PWA입니다. 휴대폰과 PC 브라우저에서 같은 앱을 쓰고, 노트는 GitHub 비공개 저장소에 `.md` 파일로 동기화됩니다.
+휴대폰과 PC 브라우저에서 같은 앱으로 쓰는 마크다운 노트 PWA입니다. 노트는 기기에 저장되고, GitHub 비공개 저장소에 `.md` 파일로 동기화됩니다. 별도 서버는 없습니다.
 
 ## 기능
 
-| 기능 | 내용 |
+| 분야 | 내용 |
 | --- | --- |
-| 노트 관리 | 생성, 수정, 삭제, 제목 변경(`폴더/제목` 입력 시 폴더 이동), 0.5초 지연 자동 저장 |
-| 편집 | CodeMirror 6 마크다운 편집, 보기(미리보기) 전환, 한글 조합 중 외부 덮어쓰기 방지, 휴대폰용 입력 도구줄 |
-| 링크 | `[[링크]]` 클릭 이동(없으면 새로 만듦), `[[` 입력 시 자동완성, 백링크 |
-| 검색 | 한글 포함 전체 검색(여러 단어 AND, 제목 일치 우선) |
-| 오프라인 | 서비스 워커로 한 번 접속 후 인터넷 없이 실행·편집 |
-| 동기화 | GitHub REST API. 앱 시작, 화면 복귀, 상태 버튼, 편집 종료 5초 후, 네트워크 복귀 시 |
-| 충돌 | 덮어쓰지 않고 `제목 (충돌 YYYY-MM-DD HHmm).md` 사본 생성, 삭제 vs 수정은 수정본 유지 |
-| 백업 | 설정 → zip으로 내보내기 |
+| 노트 | 생성·수정·삭제(휴지통 30일), 제목 변경 시 폴더 이동과 다른 노트의 `[[링크]]` 자동 수정, 0.5초 자동 저장, 새 노트에 `id`·`created` 기록 |
+| 편집 | CodeMirror 6, 보기 전환, 실시간 미리보기(켜고 끄기), 휴대폰 키보드 위 도구줄, 표 편집 도우미, 이미지 붙여넣기·끌어다 놓기, 선택 부분을 새 노트로 빼기 |
+| 보기 | 체크박스 눌러 반영, 콜아웃(`> [!tip]`), `![[노트]]` 끼워 넣기, `[[노트#제목]]` 이동, 수식(KaTeX), 다이어그램(Mermaid) |
+| 정리 | 템플릿(`templates/`), 데일리 노트, 빠른 메모와 인박스 정리, 속성 편집기(종류·상태·프로젝트·기한·사람·별칭·태그), 태그 관리, 할 일 모아 보기 |
+| 찾기 | 조건 검색(`type:` `project:` `people:` `"문구"` `-제외` `#태그` `is:` `has:` `after:` `before:`), 초성 검색, 검색 저장, 빠른 열기(`Ctrl+K`), 링크 안 된 언급, 관련 노트 추천, 링크 그래프 |
+| AI | 노트 저장소의 AI 정리 데이터(`kb/notes.jsonl` 카드, `kb/graph.json` 그래프, `wiki/` 위키) 표시, 앱 안에서 AI에게 묻기(본인 Anthropic API 키) |
+| 동기화 | GitHub REST API 3-way 동기화. 서로 다른 줄은 자동 병합, 같은 줄은 충돌 사본. 한 번에 커밋 하나. 편집 5초 뒤, 앱 복귀·내릴 때, 켜 둔 동안 3분마다 |
+| 오프라인 | 서비스 워커. 수식·다이어그램·AI 질문용 파일은 처음 쓸 때 받아 저장 |
+| 백업 | 전체 백업 zip(노트·이미지·휴지통·저장한 검색, 토큰 제외), zip 불러오기(덮어쓰지 않음) |
 
 ## 개발
 
 ```bash
 npm install
-npm run dev      # http://localhost:5173 (같은 Wi‑Fi의 휴대폰은 표시되는 Network 주소로 접속)
-npm test         # 동기화·링크·검색 자동 테스트
+npm run dev      # http://localhost:5173
+npm test         # 동기화·병합·링크·검색·표·백업 등 자동 테스트
 npm run build    # dist/ 에 정적 파일 생성
 ```
 
-> 같은 Wi‑Fi에서 `http://` 주소로 열면 편집은 되지만, 홈 화면 설치와 오프라인 기능은 **HTTPS**에서만 동작합니다.
+홈 화면 설치와 오프라인 기능은 **HTTPS**에서만 동작합니다.
 
-## 배포 (HTTPS)
+## 배포
 
-`dist/`는 정적 파일이라 어디에나 올릴 수 있습니다. 기본으로 GitHub Pages 워크플로(`.github/workflows/deploy.yml`)가 들어 있습니다.
-
-1. 코드용 저장소를 만들고 이 폴더를 `main` 브랜치로 push
-2. 저장소 Settings → Pages → Source: **GitHub Actions**
-3. push할 때마다 자동 배포 → `https://<사용자>.github.io/<저장소>/`
-
-(코드에는 토큰 등 비밀 정보가 없습니다. 무료 계정의 GitHub Pages는 공개 저장소가 필요합니다. 코드를 비공개로 두려면 Cloudflare Pages나 Netlify에 `dist/`를 올리세요.)
-
-## 휴대폰에 설치
-
-- 아이폰: Safari로 배포 주소 열기 → 공유 → **홈 화면에 추가**
-- 안드로이드: Chrome으로 열기 → ⋮ → **앱 설치** / **홈 화면에 추가**
+`main`에 push하면 `.github/workflows/deploy.yml`이 GitHub Pages에 배포합니다. 코드에는 토큰 같은 비밀 정보가 없습니다.
 
 ## 동기화 설정
 
-1. 노트용 **비공개** 저장소를 하나 만듭니다(비어 있어도 됨).
-2. GitHub → Settings → Developer settings → Fine-grained tokens → 노트 저장소 하나만 선택, **Contents: Read and write**, 만료일 설정.
-3. 앱 → 설정에 소유자/저장소/토큰 입력 → 연결 테스트 → 저장. PC와 휴대폰 모두 같은 값을 넣습니다.
+1. 노트용 **비공개** 저장소를 만듭니다.
+2. GitHub → Settings → Developer settings → Fine-grained tokens → 노트 저장소 하나만, **Contents: Read and write**, 만료일 설정.
+3. 앱 → 설정에 소유자/저장소/토큰 입력 → 연결 테스트 → 저장. 기기마다 같은 값을 넣습니다.
 
-토큰은 그 기기의 IndexedDB에만 저장되고 코드·로그·커밋에 남지 않습니다.
+토큰과 Anthropic API 키는 그 기기의 IndexedDB에만 저장되고 동기화·백업·로그에 들어가지 않습니다.
+
+## AI 정리 데이터 (노트 저장소 쪽)
+
+노트 저장소의 `.github/workflows/kb.yml`이 매일 새벽 3시(한국 시간)에 Claude Code(`claude -p`)로 바뀐 노트만 정리해 `kb/`와 `wiki/`를 커밋합니다. 저장소 Secrets에 `CLAUDE_CODE_OAUTH_TOKEN`(`claude setup-token`)이 필요합니다. 속성에 `ai: false`가 있는 노트는 정리와 질문에서 빠집니다.
 
 ## 구조
 
 ```
 src/
-  storage/StorageAdapter.ts   기기 내 저장 인터페이스 (IndexedDB 구현, 출시 때 파일 시스템으로 교체)
-  sync/SyncAdapter.ts         동기화 인터페이스
-  sync/SyncEngine.ts          3-way 동기화 규칙 (sha + 마지막 동기화 내용 비교)
-  sync/GitHubRemote.ts        GitHub REST API 전송 계층
-  lib/                        링크, 검색, 경로, 마크다운(sanitize), zip
-  components/                 Editor(CodeMirror), Preview, Settings
-tests/                        동기화 시나리오 15개 + 링크/검색/경로 테스트
+  storage/        기기 저장 (IndexedDB)
+  sync/           3-way 동기화(SyncEngine), GitHub 전송(GitHubRemote, 커밋 하나로 올리기), 첨부·kb 받기(extras)
+  lib/            링크, 검색, 속성, 카드, 그래프, 병합(merge), 표(table), 관련 노트(related), AI 질문 자료(ask), 템플릿, zip
+  components/     Editor(+livePreview), Preview, InfoPanel, Panels, GraphView, AskView, Settings
+tests/            자동 테스트
 ```
 
-## 알려진 한계 (계획서의 시제품 제외 항목 포함)
+## 알려진 한계
 
-- 백그라운드 동기화 없음: 앱을 열어 둔 동안만 동기화
-- 이미지 첨부, 그래프 뷰, 이름 변경 시 링크 자동 수정 없음
-- 브라우저 데이터를 지우면 동기화되지 않은 노트는 복구 불가 → 상태가 "동기화됨"인지 확인
+- 앱이 닫혀 있으면 동기화하지 않음 (백그라운드 동기화 없음)
+- 바로 붙은 두 줄을 두 기기에서 고치면 자동 병합 대신 충돌 사본
+- 그래프는 노트 수백 개까지 적합
+- 브라우저 데이터를 지우면 동기화되지 않은 노트는 복구 불가

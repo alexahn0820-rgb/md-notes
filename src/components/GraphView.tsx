@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { NoteCard } from '../lib/cards';
 import { buildGraph, type GraphNode } from '../lib/graph';
 import { Icon } from './Icon';
+import type { KbGraph } from '../sync/extras';
 
 interface Props {
   cards: Map<string, NoteCard>;
@@ -9,6 +10,10 @@ interface Props {
   center?: string;
   onOpen: (path: string) => void;
   onBack: () => void;
+  /** AI 그래프 (있으면 "주제·사람 포함" 버튼) */
+  kbGraph?: KbGraph | null;
+  /** 태그·사람·개체 노드를 눌렀을 때 */
+  onTopic?: (node: { kind: string; label: string }) => void;
 }
 
 interface View {
@@ -19,17 +24,20 @@ interface View {
 
 const radius = (n: GraphNode) => 5 + Math.sqrt(n.degree) * 2.5;
 const PAD = 60;
+const KIND_LABEL: Record<string, string> = { tag: '태그', person: '사람', entity: '개체', project: '프로젝트' };
 
-export function GraphView({ cards, center, onOpen, onBack }: Props) {
+export function GraphView({ cards, center, onOpen, onBack, kbGraph, onTopic }: Props) {
   const hasCenter = !!center && cards.has(center);
   const [scope, setScope] = useState<'local' | 'all'>(hasCenter ? 'local' : 'all');
   const [depth, setDepth] = useState(1);
   const [hideOrphans, setHideOrphans] = useState(false);
+  const [withTopics, setWithTopics] = useState(false);
+  const extra = withTopics && kbGraph ? kbGraph : undefined;
   const local = scope === 'local' && hasCenter;
 
   const graph = useMemo(
-    () => buildGraph(cards, local ? { center, depth } : { hideOrphans }),
-    [cards, local, center, depth, hideOrphans],
+    () => buildGraph(cards, local ? { center, depth, extra } : { hideOrphans, extra }),
+    [cards, local, center, depth, hideOrphans, extra],
   );
   const byId = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph]);
   const neighbors = useMemo(() => {
@@ -124,7 +132,11 @@ export function GraphView({ cards, center, onOpen, onBack }: Props) {
     pointers.current.delete(e.pointerId);
     const t = tap.current;
     tap.current = null;
-    if (t && !t.moved && t.id) onOpen(t.id);
+    if (t && !t.moved && t.id) {
+      const n = byId.get(t.id);
+      if (n?.kind) onTopic?.({ kind: n.kind, label: n.label });
+      else onOpen(t.id);
+    }
   };
 
   const showLabels = graph.nodes.length <= 40 || view.s >= 1.2;
@@ -158,6 +170,11 @@ export function GraphView({ cards, center, onOpen, onBack }: Props) {
             연결 없는 노트 숨기기
           </button>
         )}
+        {kbGraph && (
+          <button className={withTopics ? 'on' : ''} onClick={() => setWithTopics(!withTopics)} title="AI가 정리한 태그·사람·회사·프로젝트도 점으로 보입니다">
+            주제·사람 포함
+          </button>
+        )}
       </div>
       <div className="graph-body">
         <svg
@@ -188,7 +205,7 @@ export function GraphView({ cards, center, onOpen, onBack }: Props) {
             {graph.nodes.map((n) => {
               const r = radius(n);
               const isCenter = n.id === center;
-              const cls = isCenter ? 'node center' : neighbors.has(n.id) ? 'node near' : 'node';
+              const cls = (isCenter ? 'node center' : neighbors.has(n.id) ? 'node near' : 'node') + (n.kind ? ` topic ${n.kind}` : '');
               return (
                 <g key={n.id} data-id={n.id} className={cls} transform={`translate(${n.x},${n.y})`}>
                   <circle r={r} vectorEffect="non-scaling-stroke" />
@@ -197,7 +214,7 @@ export function GraphView({ cards, center, onOpen, onBack }: Props) {
                       {n.label}
                     </text>
                   )}
-                  <title>{cards.get(n.id)?.path}</title>
+                  <title>{cards.get(n.id)?.path ?? `${KIND_LABEL[n.kind ?? 'tag']}: ${n.label}`}</title>
                 </g>
               );
             })}

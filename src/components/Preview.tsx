@@ -50,6 +50,55 @@ export function Preview({ content, context, onLink, onToggleTask, loadAttachment
     };
   }, [html, onToggleTask, loadAttachment]);
 
+  // 수식(KaTeX)과 다이어그램(Mermaid)은 그런 노트를 열 때만 받아서 그린다
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    let alive = true;
+    const maths = [...root.querySelectorAll<HTMLElement>('.math[data-tex]')];
+    if (maths.length) {
+      void Promise.all([import('katex'), import('katex/dist/katex.min.css')])
+        .then(([{ default: katex }]) => {
+          if (!alive) return;
+          for (const el of maths) {
+            try {
+              katex.render(el.dataset.tex ?? '', el, { displayMode: el.classList.contains('math-block'), throwOnError: false, trust: false, strict: 'ignore' });
+            } catch {
+              el.classList.add('math-error');
+            }
+          }
+        })
+        .catch(() => maths.forEach((el) => el.classList.add('math-offline')));
+    }
+    const charts = [...root.querySelectorAll<HTMLElement>('pre > code.language-mermaid')];
+    if (charts.length) {
+      void import('mermaid')
+        .then(async ({ default: mermaid }) => {
+          if (!alive) return;
+          const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+          mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default' });
+          for (const code of charts) {
+            const pre = code.parentElement!;
+            try {
+              const { svg } = await mermaid.render(`mmd-${Math.random().toString(36).slice(2)}`, code.textContent ?? '');
+              if (!alive) return;
+              const div = document.createElement('div');
+              div.className = 'mermaid-chart';
+              div.innerHTML = svg;
+              pre.replaceWith(div);
+            } catch (e) {
+              pre.dataset.error = '다이어그램 문법 오류: ' + (e instanceof Error ? e.message.split('\n')[0] : '');
+              pre.classList.add('mermaid-error');
+            }
+          }
+        })
+        .catch(() => charts.forEach((c) => c.parentElement?.classList.add('mermaid-offline')));
+    }
+    return () => {
+      alive = false;
+    };
+  }, [html]);
+
   useEffect(() => {
     if (!scrollTo) return;
     const el = ref.current?.querySelector(`[id="${CSS.escape(scrollTo)}"]`);

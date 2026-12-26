@@ -114,6 +114,44 @@ const embedInline: TokenizerAndRendererExtension = {
   },
 };
 
+// 수식: $$ … $$ (블록), $ … $ (글 안). 실제 그리기는 보기 화면이 KaTeX를 받아서 한다
+const mathBlock: TokenizerAndRendererExtension = {
+  name: 'mathBlock',
+  level: 'block',
+  start(src) {
+    const i = src.indexOf('$$');
+    return i < 0 ? undefined : i;
+  },
+  tokenizer(src) {
+    const m = /^\$\$([\s\S]+?)\$\$[ \t]*(?:\n+|$)/.exec(src);
+    if (m) return { type: 'mathBlock', raw: m[0], tex: m[1].trim() };
+    return undefined;
+  },
+  renderer(token) {
+    const tex = esc(token.tex as string);
+    return `<div class="math math-block" data-tex="${tex}">${tex}</div>\n`;
+  },
+};
+
+const mathInline: TokenizerAndRendererExtension = {
+  name: 'mathInline',
+  level: 'inline',
+  start(src) {
+    const i = src.indexOf('$');
+    return i < 0 ? undefined : i;
+  },
+  tokenizer(src) {
+    // "$5와 $10"처럼 돈 표기는 수식이 아니다: 여는 $ 뒤, 닫는 $ 앞에 공백이 없고 닫는 $ 뒤에 숫자가 없어야 한다
+    const m = /^\$(?!\s)((?:\\\$|[^$\n])+?)(?<!\s)\$(?!\d)/.exec(src);
+    if (m) return { type: 'mathInline', raw: m[0], tex: m[1] };
+    return undefined;
+  },
+  renderer(token) {
+    const tex = esc(token.tex as string);
+    return `<span class="math math-inline" data-tex="${tex}">${tex}</span>`;
+  },
+};
+
 const CALLOUT_TITLES: Record<string, string> = {
   note: '노트', info: '정보', tip: '팁', important: '중요', warning: '주의', caution: '주의',
   danger: '위험', question: '질문', todo: '할 일', success: '완료', quote: '인용', example: '예시',
@@ -122,7 +160,7 @@ const CALLOUT_TITLES: Record<string, string> = {
 const marked = new Marked({
   gfm: true,
   breaks: true,
-  extensions: [embedBlock, embedInline, wikilink],
+  extensions: [embedBlock, embedInline, wikilink, mathBlock, mathInline],
   renderer: {
     heading(this: { parser: { parseInline: (t: Tokens.Generic[]) => string } }, { tokens, depth: level, text }: Tokens.Heading) {
       return `<h${level} id="${esc(headingId(text))}">${this.parser.parseInline(tokens)}</h${level}>\n`;

@@ -5,6 +5,8 @@ export interface GraphNode {
   label: string;
   /** 연결 수 (크기 표시용) */
   degree: number;
+  /** 노트가 아니면 종류 (AI 그래프의 태그·사람·개체·프로젝트) */
+  kind?: 'tag' | 'person' | 'entity' | 'project';
   x: number;
   y: number;
 }
@@ -26,12 +28,30 @@ export interface GraphOptions {
   depth?: number;
   /** 연결이 하나도 없는 노트 숨기기 */
   hideOrphans?: boolean;
+  /** AI 그래프(kb/graph.json)의 태그·사람·개체·프로젝트 노드와 연결 */
+  extra?: {
+    nodes: { id: string; kind: string; title: string }[];
+    edges: { from: string; to: string }[];
+  };
 }
 
 /** 노트 카드의 링크로 방향 없는 그래프를 만든다 (A→B, B→A는 선 하나) */
 export function buildGraph(cards: Map<string, NoteCard>, opts: GraphOptions = {}): Graph {
   const adj = new Map<string, Set<string>>();
   for (const id of cards.keys()) adj.set(id, new Set());
+  const extraNodes = new Map<string, { kind: GraphNode['kind']; title: string }>();
+  for (const n of opts.extra?.nodes ?? []) {
+    if (n.kind === 'note' || adj.has(n.id)) continue;
+    extraNodes.set(n.id, { kind: n.kind as GraphNode['kind'], title: n.title });
+  }
+  for (const e of opts.extra?.edges ?? []) {
+    // 노트 ↔ 주제 연결만 (노트끼리 링크는 이미 카드에서 알고 있다)
+    const [note, topic] = cards.has(e.from) && extraNodes.has(e.to) ? [e.from, e.to] : cards.has(e.to) && extraNodes.has(e.from) ? [e.to, e.from] : [];
+    if (!note || !topic) continue;
+    if (!adj.has(topic)) adj.set(topic, new Set());
+    adj.get(note)!.add(topic);
+    adj.get(topic)!.add(note);
+  }
   for (const card of cards.values()) {
     for (const to of card.links) {
       if (!adj.has(to) || to === card.path) continue;
@@ -69,7 +89,8 @@ export function buildGraph(cards: Map<string, NoteCard>, opts: GraphOptions = {}
       degree++;
       if (id < nb) edges.push({ source: id, target: nb });
     }
-    nodes.push({ id, label: cards.get(id)!.title, degree, x: 0, y: 0 });
+    const ex = extraNodes.get(id);
+    nodes.push(ex ? { id, label: ex.title, degree, kind: ex.kind, x: 0, y: 0 } : { id, label: cards.get(id)!.title, degree, x: 0, y: 0 });
   }
   layoutGraph(nodes, edges);
   return { nodes, edges };

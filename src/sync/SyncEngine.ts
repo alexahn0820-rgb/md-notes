@@ -327,8 +327,9 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export function commitMessage(changes: RemoteChange[]): string {
   const del = changes.filter((c) => c.delete).length;
   const att = changes.filter((c) => c.bytes).length;
-  const md = changes.length - del - att;
-  const parts = [md && `노트 ${md}`, del && `삭제 ${del}`, att && `첨부 ${att}`].filter(Boolean);
+  const ask = changes.filter((c) => c.path.startsWith('kb/')).length;
+  const md = changes.length - del - att - ask;
+  const parts = [md && `노트 ${md}`, del && `삭제 ${del}`, att && `첨부 ${att}`, ask && 'AI 제안 요청'].filter(Boolean);
   const list = changes
     .slice(0, 50)
     .map((c) => `${c.delete ? '-' : '+'} ${c.path}`)

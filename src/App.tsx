@@ -3,14 +3,14 @@ import type { GitHubSettings, Note, SyncBase, TrashItem } from './types';
 import { IndexedDBStorage } from './storage/IndexedDBStorage';
 import { SyncEngine } from './sync/SyncEngine';
 import { GitHubRemote } from './sync/GitHubRemote';
-import { attachmentPath, pendingAttachments, syncExtras, type KbGraph, type KbState } from './sync/extras';
+import { attachmentPath, pendingExtras, syncExtras, type InboxAi, type InboxRequest, type KbGraph, type KbState } from './sync/extras';
 import type { EditorHandle, LinkOption } from './components/Editor';
 import type { TriageInput } from './components/Panels';
 import type { AskConfig } from './components/AskView';
 import { ActionSheet, FolderPicker, FolderTree } from './components/FolderTree';
 import { Icon } from './components/Icon';
 import { TYPE_PRESETS, type PropOptions } from './lib/props';
-import { rewriteLinks } from './lib/links';
+import { extractLinks, rewriteLinks } from './lib/links';
 import { buildNoteCards, makeResolver, type AiCard, type NoteCard } from './lib/cards';
 import { FIXED_FOLDERS, buildTree, collectFolders, isInside, joinPath, leavesPrivate, planMoves, relinkMoved, toFolderPath } from './lib/folders';
 import { folderOf, isImagePath, isWikiPath, quickMemoPath, stemOf, titleOf, toNotePath, uniquePath, wikiPathOf } from './lib/paths';
@@ -57,6 +57,9 @@ const SYNC_AFTER_EDIT = 5000;
 /** 앱을 켜 두는 동안 다른 기기의 변경을 받아 오는 간격 */
 const SYNC_INTERVAL = 3 * 60_000;
 const TRASH_DAYS = 30;
+/** AI 제안을 기다리는 동안 확인하는 간격과, 이만큼 답이 없으면 문제로 보는 시간 */
+const AI_POLL = 30_000;
+const AI_TIMEOUT = 15 * 60_000;
 /** 이동 뒤 "되돌리기"를 보이는 시간 */
 const UNDO_TIME = 10_000;
 const leaveText = (what: string) => `${what} private 폴더 밖으로 옮길까요?\n밖으로 나가면 AI 정리에 포함될 수 있습니다.`;
@@ -125,6 +128,8 @@ export default function App() {
   const [trash, setTrash] = useState<TrashItem[]>([]);
   const [kb, setKb] = useState<KbState | null>(null);
   const [kbGraph, setKbGraph] = useState<KbGraph | null>(null);
+  const [inboxAi, setInboxAi] = useState<InboxAi | null>(null);
+  const [inboxRequest, setInboxRequest] = useState<InboxRequest | null>(null);
   const [askConfig, setAskConfig] = useState<AskConfig | null>(null);
   const [saved, setSaved] = useState<SavedSearch[]>([]);
   const [sort, setSort] = useState<SortMode>(() => loadPref('sort', 'updated'));
@@ -250,7 +255,7 @@ export default function App() {
       // 노트와 첨부를 커밋 하나로 올린다
       const engine = new SyncEngine(storage, remote, {
         shouldSkip: (p) => pending.current.has(p),
-        extra: () => pendingAttachments(storage, remote.others),
+        extra: () => pendingExtras(storage, remote.others),
       });
       const r = await engine.sync();
       // AI 카드(kb/notes.jsonl) 받기
@@ -258,7 +263,9 @@ export default function App() {
       if (x.kbChanged) {
         setKb((await storage.getSetting<KbState>('kb')) ?? null);
         setKbGraph((await storage.getSetting<KbGraph>('kbGraph')) ?? null);
+        setInboxAi((await storage.getSetting<InboxAi>('inboxAi')) ?? null);
       }
+      setInboxRequest((await storage.getSetting<InboxRequest>('inboxRequest')) ?? null);
       await reload();
       lastSync.current = Date.now();
       if (r.stale && staleRetry.current < 2) {
@@ -303,6 +310,8 @@ export default function App() {
       setSettings((await storage.getSetting<GitHubSettings>('github')) ?? null);
       setKb((await storage.getSetting<KbState>('kb')) ?? null);
       setKbGraph((await storage.getSetting<KbGraph>('kbGraph')) ?? null);
+      setInboxAi((await storage.getSetting<InboxAi>('inboxAi')) ?? null);
+      setInboxRequest((await storage.getSetting<InboxRequest>('inboxRequest')) ?? null);
       setAskConfig((await storage.getSetting<AskConfig>('anthropic')) ?? null);
       setSaved((await storage.getSetting<SavedSearch[]>('savedSearches')) ?? []);
       // 30일 지난 휴지통 비우기
@@ -360,6 +369,29 @@ export default function App() {
     };
   }, [runSync, flushAll]);
 
+  // ---------- 인박스 AI 제안 ----------
+  /** 보낸 요청에 아직 답이 없음 */
+  const aiWaiting = !!inboxRequest && !(inboxAi && inboxAi.status.request >= inboxRequest.at);
+  const [aiLate, setAiLate] = useState(false);
+  useEffect(() => {
+    if (!aiWaiting) return setAiLate(false);
+    const check = () => {
+      const late = Date.now() - Date.parse(inboxRequest!.at) > AI_TIMEOUT;
+      setAiLate(late);
+      // 오래 답이 없으면 평소 간격으로만 확인한다
+      if (!late && document.visibilityState === 'visible') void runSync();
+    };
+    setAiLate(Date.now() - Date.parse(inboxRequest!.at) > AI_TIMEOUT);
+    const t = window.setInterval(check, AI_POLL);
+    return () => clearInterval(t);
+  }, [aiWaiting, inboxRequest?.at, runSync]);
+  const requestInboxAi = useCallback(async () => {
+    const req: InboxRequest = { at: new Date().toISOString(), sent: false };
+    await storage.setSetting('inboxRequest', req);
+    setInboxRequest(req);
+    void runSync();
+  }, [runSync]);
+
   // ---------- 파생 데이터 ----------
   const notes = useMemo(
     () => allNotes.filter((n) => !n.deleted).sort((a, b) => b.updatedAt - a.updatedAt),
@@ -385,6 +417,11 @@ export default function App() {
       return !!b && b.sha === sha && notesByPath.get(path)?.content === b.content;
     },
     [bases, notesByPath],
+  );
+  /** 메모가 바뀌지 않은 제안만 */
+  const suggestions = useMemo(
+    () => new Map((inboxAi?.suggestions ?? []).filter((s) => isFresh(s.path, s.sha)).map((s) => [s.path, s])),
+    [inboxAi, isFresh],
   );
   const cards = useMemo(() => buildNoteCards(notes, aiMap, isFresh), [notes, aiMap, isFresh]);
   const card = current ? cards.get(current.path) : undefined;
@@ -791,7 +828,7 @@ export default function App() {
    * @param made 이동하면서 생긴 빈 폴더 기록 (되돌릴 때 지운다)
    */
   const offerUndo = useCallback(
-    (text: string, moves: Map<string, string>, made: string[] = []) => {
+    (text: string, moves: Map<string, string>, made: string[] = [], after?: (back?: Map<string, string>) => Promise<void>) => {
       const emptyBefore = emptyFolders;
       const openBefore = openFolders;
       const folderBefore = folder;
@@ -801,6 +838,7 @@ export default function App() {
         run: async () => {
           setUndo(null);
           const r = moves.size ? await moveNotesRef.current([...moves].map(([from, to]) => [to, from])) : null;
+          await after?.(r?.moves);
           setEmptyFolders((prev) => [...new Set([...prev.filter((f) => !made.includes(f)), ...emptyBefore])]);
           setOpenFolders(openBefore);
           setFolder(folderBefore);
@@ -928,14 +966,33 @@ export default function App() {
         showToast('쓸 수 없는 제목입니다');
         return;
       }
+      const original = contentOf(path);
+      const links = (input.links ?? []).filter((l) => {
+        const to = resolve(l);
+        return to && to !== path && !extractLinks(original).some((x) => resolve(x) === to);
+      });
       const r = await relocate(path, name, (c) => {
         const { meta } = splitFrontmatter(c);
         const tags = [...new Set([...(meta.tags ? meta.tags.replace(/^\[|\]$/g, '').split(',').map((t) => t.trim()).filter(Boolean) : []), ...input.tags])];
-        return updateFrontmatter(c, { type: input.type || null, tags });
+        const out = updateFrontmatter(c, { type: input.type || null, tags });
+        return links.length ? `${out.replace(/\s+$/, '')}\n\n관련: ${links.map((l) => `[[${l}]]`).join(' ')}\n` : out;
       });
-      if (r) showToast(`"${stemOf(r.path)}"(으)로 정리했습니다${r.fixed ? ` · 링크 ${r.fixed}곳 수정` : ''}`);
+      if (!r) return;
+      const applied = (await storage.getNote(r.path))?.content;
+      offerUndo(
+        `"${stemOf(r.path)}"(으)로 정리했습니다${r.fixed ? ` · 링크 ${r.fixed}곳 수정` : ''}`,
+        r.path === path ? new Map() : new Map([[path, r.path]]),
+        [],
+        async (back) => {
+          // 속성·태그·연결도 되돌린다. 그사이 고친 메모는 내용을 건드리지 않는다
+          const n = await storage.getNote(back?.get(r.path) ?? path);
+          if (!n || n.deleted || n.content !== applied) return;
+          await storage.putNote({ ...n, content: original });
+          await reload();
+        },
+      );
     },
-    [relocate, showToast],
+    [relocate, contentOf, resolve, offerUndo, reload, showToast],
   );
 
   const deleteNote = useCallback(
@@ -1104,6 +1161,10 @@ export default function App() {
         // 다른 저장소로 바꾸면 이전 동기화 기록을 버리고 내용 비교로 다시 맞춘다
         await storage.clearBases();
         await storage.setSetting('kb', null);
+        await storage.setSetting('inboxAi', null);
+        await storage.setSetting('inboxRequest', null);
+        setInboxAi(null);
+        setInboxRequest(null);
         setKb(null);
         setKbGraph(null);
       }
@@ -1672,6 +1733,17 @@ export default function App() {
         notes={notes}
         folders={folders.filter((f) => f !== 'inbox' && !f.startsWith('inbox/'))}
         onTriage={triage}
+        suggestions={suggestions}
+        excluded={(p) => !!cards.get(p)?.aiExcluded}
+        ai={{
+          enabled: !!settings,
+          waiting: aiWaiting,
+          late: aiLate,
+          offline: sync.state === 'offline' || sync.state === 'error',
+          error: aiWaiting ? '' : (inboxAi?.status.error ?? ''),
+          remaining: inboxAi?.status.remaining ?? 0,
+          onRequest: () => void requestInboxAi(),
+        }}
         onOpen={(p) => openFromPanel(p)}
         onDelete={(p) => void deleteNote(p)}
         onBack={back}

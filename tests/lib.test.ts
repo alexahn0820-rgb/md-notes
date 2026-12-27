@@ -13,7 +13,7 @@ import { parseQuery, toChosung } from '../src/lib/search';
 import { contentFromTemplate, dailyDate, dailyPath, listTemplates, mergeTemplateProps, shiftDays } from '../src/lib/templates';
 import { renameTag, tagCounts } from '../src/lib/tags';
 import { renderMarkdownRaw as renderMarkdown } from '../src/lib/markdown';
-import { attachmentPath, parseJsonl, syncExtras } from '../src/sync/extras';
+import { attachmentPath, parseInbox, parseJsonl, pendingExtras, syncExtras } from '../src/sync/extras';
 import { MemoryStorage } from '../src/storage/MemoryStorage';
 import { previewLine } from '../src/lib/search';
 import { buildNoteCards, parseTags } from '../src/lib/cards';
@@ -117,6 +117,32 @@ describe('폴더', () => {
   it('옮기지 않은 노트로 가는 링크도 지킨다', () => {
     const moves = new Map([['보관/2026/회의.md', '회의.md']]);
     expect(move('[[회의]]', ['a/회의.md', '보관/2026/회의.md'], moves)).toBe('[[a/회의]]');
+  });
+});
+
+describe('인박스 AI 제안', () => {
+  it('요청은 한 번만 올리고, 올리는 사이 다시 누른 요청은 남긴다', async () => {
+    const st = new MemoryStorage();
+    expect(await pendingExtras(st, new Map())).toBeNull();
+    await st.setSetting('inboxRequest', { at: 'A', sent: false });
+    const x = (await pendingExtras(st, new Map()))!;
+    expect(x.changes).toEqual([{ path: 'kb/inbox-request.json', content: '{"at":"A"}\n' }]);
+    await st.setSetting('inboxRequest', { at: 'B', sent: false });
+    await x.onCommitted();
+    expect(await st.getSetting('inboxRequest')).toEqual({ at: 'B', sent: false });
+    await (await pendingExtras(st, new Map()))!.onCommitted();
+    expect(await st.getSetting('inboxRequest')).toEqual({ at: 'B', sent: true });
+    expect(await pendingExtras(st, new Map())).toBeNull();
+  });
+  it('제안을 내려받고 형식이 틀린 항목은 버린다', async () => {
+    const st = new MemoryStorage();
+    const text = JSON.stringify({ suggestions: [{ path: 'inbox/a.md', sha: 's', title: 'T', tags: ['x', 3], links: null }, { path: 'inbox/b.md' }, null], status: { request: 'A', error: 'token' } });
+    const remote = { others: new Map([['kb/inbox.json', 'i1']]), readRaw: async () => new TextEncoder().encode(text).buffer as ArrayBuffer, writeFile: async () => {} };
+    expect((await syncExtras(st, remote)).kbChanged).toBe(true);
+    const got = await st.getSetting<ReturnType<typeof parseInbox>>('inboxAi');
+    expect(got!.suggestions).toEqual([{ path: 'inbox/a.md', sha: 's', title: 'T', folder: '', type: undefined, tags: ['x'], links: [], reason: '' }]);
+    expect(got!.status).toEqual({ request: 'A', error: 'token', remaining: 0 });
+    expect((await syncExtras(st, remote)).kbChanged).toBe(false);
   });
 });
 

@@ -37,6 +37,45 @@ export function parseKbGraph(text: string, sha: string): KbGraph {
   return { sha, nodes: nodes.map(({ id, kind, title }: KbGraphNode) => ({ id, kind, title })), edges: edges.map(({ from, to, type }: KbGraph['edges'][0]) => ({ from, to, type: String(type ?? '') })) };
 }
 
+export const KB_INBOX = 'kb/inbox.json';
+export const KB_INBOX_REQUEST = 'kb/inbox-request.json';
+
+/** 인박스 메모 하나에 대한 AI 제안 */
+export interface InboxSuggestion {
+  path: string;
+  /** 제안할 때 본 메모의 blob sha (메모가 바뀌었으면 쓰지 않는다) */
+  sha: string;
+  title: string;
+  folder: string;
+  type?: string;
+  tags: string[];
+  links: string[];
+  reason: string;
+}
+/** kb/inbox.json (my-notes의 인박스 제안 작업이 만든다) */
+export interface InboxAi {
+  sha: string;
+  suggestions: InboxSuggestion[];
+  status: { request: string; error: string; remaining: number };
+}
+/** 앱에서 보낸 제안 요청. at은 ISO 시각이고 요청의 이름을 겸한다 */
+export interface InboxRequest {
+  at: string;
+  sent: boolean;
+}
+
+export function parseInbox(text: string, sha: string): InboxAi {
+  const v = JSON.parse(text);
+  const str = (x: unknown) => (typeof x === 'string' ? x : '');
+  const strs = (x: unknown) => (Array.isArray(x) ? x.filter((y): y is string => typeof y === 'string' && !!y) : []);
+  const suggestions = (Array.isArray(v?.suggestions) ? v.suggestions : [])
+    .filter((s: InboxSuggestion) => s && str(s.path) && str(s.sha) && str(s.title))
+    .map((s: InboxSuggestion) => ({
+      path: s.path, sha: s.sha, title: s.title, folder: str(s.folder), type: str(s.type) || undefined, tags: strs(s.tags), links: strs(s.links), reason: str(s.reason),
+    }));
+  return { sha, suggestions, status: { request: str(v?.status?.request), error: str(v?.status?.error), remaining: Number(v?.status?.remaining) || 0 } };
+}
+
 export interface KbState {
   sha: string;
   cards: AiCard[];
@@ -71,6 +110,22 @@ export async function pendingAttachments(storage: StorageAdapter, others: Map<st
     changes,
     onCommitted: async () => {
       for (const f of files) await storage.putFile({ ...f, uploaded: true });
+    },
+  };
+}
+
+/** 첨부와 AI 제안 요청을 노트와 같은 커밋에 넣는다 (요청을 받은 쪽에서 메모가 이미 보이게) */
+export async function pendingExtras(storage: StorageAdapter, others: Map<string, string>): Promise<ExtraChanges | null> {
+  const files = await pendingAttachments(storage, others);
+  const req = await storage.getSetting<InboxRequest>('inboxRequest');
+  if (!req || req.sent) return files;
+  return {
+    changes: [...(files?.changes ?? []), { path: KB_INBOX_REQUEST, content: JSON.stringify({ at: req.at }) + '\n' }],
+    onCommitted: async () => {
+      await files?.onCommitted();
+      const cur = await storage.getSetting<InboxRequest>('inboxRequest');
+      // 올리는 사이에 다시 눌렀으면 새 요청은 다음에 보낸다
+      if (cur?.at === req.at) await storage.setSetting<InboxRequest>('inboxRequest', { ...req, sent: true });
     },
   };
 }
@@ -124,6 +179,21 @@ export async function syncExtras(storage: StorageAdapter, remote: ExtraRemote, o
     }
   } else if (!gsha && gcur) {
     await storage.setSetting('kbGraph', null);
+    kbChanged = true;
+  }
+  // kb/inbox.json
+  const isha = remote.others.get(KB_INBOX);
+  const icur = await storage.getSetting<InboxAi>('inboxAi');
+  if (isha && isha !== icur?.sha) {
+    try {
+      const text = new TextDecoder().decode(await remote.readRaw(KB_INBOX));
+      await storage.setSetting<InboxAi>('inboxAi', parseInbox(text, isha));
+      kbChanged = true;
+    } catch (e) {
+      errors.push({ path: KB_INBOX, message: e instanceof Error ? e.message : String(e) });
+    }
+  } else if (!isha && icur) {
+    await storage.setSetting('inboxAi', null);
     kbChanged = true;
   }
   return { uploaded, kbChanged, errors };

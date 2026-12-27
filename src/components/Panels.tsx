@@ -7,6 +7,7 @@ import { previewLine, toChosung } from '../lib/search';
 import { extractTasks, taskLabel, type Task } from '../lib/tasks';
 import { tagCounts } from '../lib/tags';
 import type { Template } from '../lib/templates';
+import type { InboxSuggestion } from '../sync/extras';
 import { Icon } from './Icon';
 import { TYPE_PRESETS } from '../lib/props';
 
@@ -29,6 +30,21 @@ export interface TriageInput {
   folder: string;
   type: string;
   tags: string[];
+  /** 끝에 "관련: [[…]]"로 걸 노트 */
+  links?: string[];
+}
+
+export interface InboxAiState {
+  enabled: boolean;
+  waiting: boolean;
+  /** 요청한 지 오래됐는데 답이 없음 */
+  late: boolean;
+  offline: boolean;
+  /** 지난 작업의 실패 이유: token(토큰 없음), failed */
+  error: string;
+  /** 한 번에 다 못 해서 남은 메모 수 */
+  remaining: number;
+  onRequest: () => void;
 }
 
 export function InboxView({
@@ -38,7 +54,13 @@ export function InboxView({
   onOpen,
   onDelete,
   onBack,
+  suggestions,
+  excluded,
+  ai,
 }: {
+  suggestions: Map<string, InboxSuggestion>;
+  excluded: (path: string) => boolean;
+  ai: InboxAiState;
   notes: Note[];
   folders: string[];
   onTriage: (path: string, input: TriageInput) => Promise<void>;
@@ -54,9 +76,10 @@ export function InboxView({
         <p className="muted small">
           빠른 메모에 제목·폴더·종류·태그를 정해 옮깁니다. 이 노트를 가리키는 링크도 함께 고쳐집니다.
         </p>
+        <InboxAiBar ai={ai} todo={inbox.filter((n) => !suggestions.has(n.path) && !excluded(n.path) && splitFrontmatter(n.content).body.trim()).length} />
         <datalist id="dl-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
         {inbox.map((n) => (
-          <TriageRow key={n.path} note={n} onTriage={onTriage} onOpen={onOpen} onDelete={onDelete} />
+          <TriageRow key={n.path} note={n} suggestion={suggestions.get(n.path)} newFolder={(f) => !!f && !folders.includes(f)} onTriage={onTriage} onOpen={onOpen} onDelete={onDelete} />
         ))}
         {!inbox.length && <p className="empty">인박스가 비었습니다.</p>}
       </div>
@@ -64,12 +87,46 @@ export function InboxView({
   );
 }
 
+/** 인박스 위의 AI 제안 요청 줄 */
+function InboxAiBar({ ai, todo }: { ai: InboxAiState; todo: number }) {
+  if (!ai.enabled) return <p className="muted small">GitHub 동기화를 켜면 AI에게 정리 제안을 받을 수 있습니다.</p>;
+  const busy = ai.waiting && !ai.late;
+  return (
+    <div className="ai-bar">
+      <button className="btn" disabled={busy || !todo} onClick={ai.onRequest}>
+        {busy ? 'AI 제안 기다리는 중…' : todo ? `AI 제안 받기 (${todo})` : 'AI 제안 받기'}
+      </button>
+      <span className={`small ${!ai.waiting && ai.error && todo ? 'err' : 'muted'}`}>
+        {ai.waiting && ai.offline
+          ? '연결되면 요청을 보냅니다.'
+          : ai.late
+            ? '15분이 지나도 답이 없습니다. 노트 저장소의 GitHub Actions에서 "인박스 제안"을 확인하세요.'
+            : ai.waiting
+              ? '몇 분 걸립니다. 다른 일을 해도 됩니다.'
+              : ai.error === 'token' && todo
+                ? '노트 저장소의 Secrets에 CLAUDE_CODE_OAUTH_TOKEN이 없어 제안을 만들지 못했습니다.'
+                : ai.error && todo
+                  ? '제안을 만들지 못했습니다. 노트 저장소의 GitHub Actions에서 이유를 확인하세요.'
+                  : ai.remaining && todo
+                    ? '메모가 많아 일부만 제안했습니다. 다시 누르면 이어서 합니다.'
+                    : todo
+                      ? '메모를 Claude가 읽고 제목·폴더·태그를 제안합니다.'
+                      : '새로 제안할 메모가 없습니다.'}
+      </span>
+    </div>
+  );
+}
+
 function TriageRow({
+  suggestion: ai,
+  newFolder,
   note,
   onTriage,
   onOpen,
   onDelete,
 }: {
+  suggestion?: InboxSuggestion;
+  newFolder: (folder: string) => boolean;
   note: Note;
   onTriage: (path: string, input: TriageInput) => Promise<void>;
   onOpen: (path: string) => void;
@@ -80,13 +137,51 @@ function TriageRow({
   const [folder, setFolder] = useState('');
   const [type, setType] = useState(splitFrontmatter(note.content).meta.type ?? '');
   const [tags, setTags] = useState('');
+  const [links, setLinks] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const run = (input: TriageInput) => {
+    setBusy(true);
+    void onTriage(note.path, input).finally(() => setBusy(false));
+  };
   return (
     <div className="triage">
       <button className="triage-body" onClick={() => onOpen(note.path)}>
         <span className="muted small">{titleOf(note.path)}</span>
         <span>{body ? body.split('\n').slice(0, 3).join(' ').slice(0, 160) : '(빈 메모)'}</span>
       </button>
+      {ai && (
+        <div className="suggest">
+          <div><span className="ai-mark">AI 제안</span> <strong>{ai.title}</strong></div>
+          <div className="small">
+            {ai.folder ? `${ai.folder}${newFolder(ai.folder) ? ' (새 폴더)' : ''}` : '맨 위 (폴더 없음)'}
+            {ai.type && ` · ${ai.type}`}
+            {ai.tags.length > 0 && ` · ${ai.tags.map((t) => '#' + t).join(' ')}`}
+          </div>
+          {ai.links.length > 0 && <div className="small">연결: {ai.links.map((l) => `[[${l}]]`).join(' ')}</div>}
+          {ai.reason && <div className="muted small">{ai.reason}</div>}
+          <div className="row">
+            <button
+              className="btn primary small-btn"
+              disabled={busy}
+              onClick={() => run({ title: ai.title, folder: ai.folder, type: type || ai.type || '', tags: ai.tags, links: ai.links })}
+            >
+              이대로 적용
+            </button>
+            <button
+              className="btn small-btn"
+              onClick={() => {
+                setTitle(ai.title);
+                setFolder(ai.folder);
+                setType(type || ai.type || '');
+                setTags(ai.tags.join(', '));
+                setLinks(ai.links);
+              }}
+            >
+              고쳐서 쓰기
+            </button>
+          </div>
+        </div>
+      )}
       <div className="triage-fields">
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="제목" />
         <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="폴더 (비우면 맨 위)" list="dl-folders" />
@@ -98,18 +193,25 @@ function TriageRow({
         </select>
         <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="태그, 쉼표로" />
       </div>
+      {links.length > 0 && (
+        <div className="chips triage-links">
+          {links.map((l) => (
+            <button key={l} className="chip" onClick={() => setLinks(links.filter((x) => x !== l))} aria-label={`${l} 연결 빼기`}>[[{l}]] ×</button>
+          ))}
+        </div>
+      )}
       <div className="row">
         <button
           className="btn primary"
           disabled={busy || !title.trim()}
           onClick={() => {
-            setBusy(true);
-            void onTriage(note.path, {
+            run({
               title: title.trim(),
               folder: folder.trim().replace(/^\/+|\/+$/g, ''),
               type,
               tags: tags.split(',').map((t) => t.trim().replace(/^#/, '')).filter(Boolean),
-            }).finally(() => setBusy(false));
+              links,
+            });
           }}
         >
           정리

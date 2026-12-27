@@ -399,6 +399,8 @@ mark { background: #fde68a; color: inherit; border-radius: 2px; padding: 0 1px; 
 .switcher li button.sel { background: var(--accent-soft); }
 
 /* ---------- 토스트 ---------- */
+.toast.undo { display: flex; align-items: center; gap: 12px; width: max-content; }
+.toast.undo button { flex: none; padding: 6px 8px; font-weight: 700; color: #a5a0ff; }
 .toast {
   position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   max-width: min(92vw, 480px); background: #1c1c22; color: #fff;

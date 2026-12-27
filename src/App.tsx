@@ -12,7 +12,7 @@ import { Icon } from './components/Icon';
 import { TYPE_PRESETS, type PropOptions } from './lib/props';
 import { rewriteLinks } from './lib/links';
 import { buildNoteCards, makeResolver, type AiCard, type NoteCard } from './lib/cards';
-import { FIXED_FOLDERS, buildTree, collectFolders, isInside, joinPath, planMoves, relinkMoved, toFolderPath } from './lib/folders';
+import { FIXED_FOLDERS, buildTree, collectFolders, isInside, joinPath, leavesPrivate, planMoves, relinkMoved, toFolderPath } from './lib/folders';
 import { folderOf, isImagePath, isWikiPath, quickMemoPath, stemOf, titleOf, toNotePath, uniquePath, wikiPathOf } from './lib/paths';
 import { displayDate, newNoteContent, splitFrontmatter, updateFrontmatter, type PropValue } from './lib/frontmatter';
 import { previewLine, searchNotes } from './lib/search';
@@ -57,6 +57,9 @@ const SYNC_AFTER_EDIT = 5000;
 /** 앱을 켜 두는 동안 다른 기기의 변경을 받아 오는 간격 */
 const SYNC_INTERVAL = 3 * 60_000;
 const TRASH_DAYS = 30;
+/** 이동 뒤 "되돌리기"를 보이는 시간 */
+const UNDO_TIME = 10_000;
+const leaveText = (what: string) => `${what} private 폴더 밖으로 옮길까요?\n밖으로 나가면 AI 정리에 포함될 수 있습니다.`;
 /** 목록을 한 번에 그리는 노트 수 */
 const LIST_PAGE = 150;
 
@@ -117,6 +120,8 @@ export default function App() {
   /** 아무것도 쓰지 않고 나가면 지울 빠른 메모 */
   const quickMemos = useRef(new Set<string>());
   const [toast, setToast] = useState<string | null>(null);
+  /** 방금 한 이동을 되돌리는 알림 */
+  const [undo, setUndo] = useState<{ text: string; run: () => Promise<void> } | null>(null);
   const [trash, setTrash] = useState<TrashItem[]>([]);
   const [kb, setKb] = useState<KbState | null>(null);
   const [kbGraph, setKbGraph] = useState<KbGraph | null>(null);
@@ -707,6 +712,8 @@ export default function App() {
     [flushAll, reload, scheduleSync, notesByPath, bases, paths, cards, resolve],
   );
 
+  /** 아래 폴더 부분에서 정하는 offerUndo (먼저 선언된 renameNote에서 쓰려고) */
+  const offerUndoRef = useRef<((text: string, moves: Map<string, string>) => void) | null>(null);
   const renameNote = useCallback(
     async (note: Note, input: string) => {
       const next = toNotePath(input);
@@ -715,11 +722,13 @@ export default function App() {
         showToast('같은 이름의 노트가 이미 있습니다');
         return false;
       }
+      if (leavesPrivate(note.path, next) && !confirm(leaveText(`"${titleOf(note.path)}" 노트를`))) return false;
       const r = await relocate(note.path, next);
       if (!r) return false;
+      if (folderOf(r.path) !== folderOf(note.path)) offerUndoRef.current?.(`"${stemOf(r.path)}"(으)로 옮겼습니다${r.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`, new Map([[note.path, r.path]]));
       history.replaceState({ view: 'note', path: r.path }, '');
       setNav({ view: 'note', path: r.path });
-      if (r.fixed) showToast(`다른 노트 ${r.fixed}개의 링크를 새 이름으로 고쳤습니다`);
+      if (r.fixed && folderOf(r.path) === folderOf(note.path)) showToast(`다른 노트 ${r.fixed}개의 링크를 새 이름으로 고쳤습니다`);
       return true;
     },
     [notesByPath, relocate, showToast],
@@ -773,16 +782,54 @@ export default function App() {
     [flushAll, aliasMap, reload, scheduleSync],
   );
 
+  const moveNotesRef = useRef(moveNotes);
+  moveNotesRef.current = moveNotes;
+
+  /**
+   * 이동 결과를 알리고 10초 동안 "되돌리기"를 보인다.
+   * 옮긴 노트를 그대로 거꾸로 옮기므로, 그사이 고친 내용은 남는다.
+   * @param made 이동하면서 생긴 빈 폴더 기록 (되돌릴 때 지운다)
+   */
+  const offerUndo = useCallback(
+    (text: string, moves: Map<string, string>, made: string[] = []) => {
+      const emptyBefore = emptyFolders;
+      const openBefore = openFolders;
+      const folderBefore = folder;
+      setToast(null);
+      setUndo({
+        text,
+        run: async () => {
+          setUndo(null);
+          const r = moves.size ? await moveNotesRef.current([...moves].map(([from, to]) => [to, from])) : null;
+          setEmptyFolders((prev) => [...new Set([...prev.filter((f) => !made.includes(f)), ...emptyBefore])]);
+          setOpenFolders(openBefore);
+          setFolder(folderBefore);
+          const missed = moves.size - (r?.moves.size ?? 0);
+          showToast(`이동을 되돌렸습니다${missed ? ` · 이미 없어진 노트 ${missed}개는 제외` : ''}`);
+        },
+      });
+    },
+    [emptyFolders, openFolders, folder, showToast],
+  );
+  offerUndoRef.current = offerUndo;
+  useEffect(() => {
+    if (!undo) return;
+    const t = setTimeout(() => setUndo(null), UNDO_TIME);
+    return () => clearTimeout(t);
+  }, [undo]);
+
   const moveNote = useCallback(
     async (path: string, dir: string) => {
-      const r = await moveNotes([[path, joinPath(dir, `${titleOf(path)}.md`)]]);
+      const wanted = joinPath(dir, `${titleOf(path)}.md`);
+      if (leavesPrivate(path, wanted) && !confirm(leaveText(`"${titleOf(path)}" 노트를`))) return;
+      const r = await moveNotes([[path, wanted]]);
       if (!r) return;
       reveal(dir);
       const to = r.moves.get(path)!;
       const renamed = titleOf(to) !== titleOf(path) ? ` · 같은 이름이 있어 "${titleOf(to)}"(으)로 바꿨습니다` : '';
-      showToast(`${dir ? `"${dir}" 폴더로` : '맨 위로'} 옮겼습니다${renamed}${r.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`);
+      offerUndo(`${dir ? `"${dir}" 폴더로` : '맨 위로'} 옮겼습니다${renamed}${r.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`, r.moves);
     },
-    [moveNotes, reveal, showToast],
+    [moveNotes, reveal, offerUndo],
   );
 
   const createFolder = useCallback(
@@ -806,15 +853,17 @@ export default function App() {
         showToast('wiki 폴더는 AI가 쓰는 곳이라 옮겨 넣을 수 없습니다');
         return null;
       }
+      if (leavesPrivate(dir, next) && !confirm(leaveText(`"${dir}" 폴더를`))) return null;
       if (folders.includes(next) && !confirm(`"${next}" 폴더가 이미 있습니다. 두 폴더를 합칠까요?`)) return null;
       const swap = (p: string) => (p === dir || isInside(p, dir) ? next + p.slice(dir.length) : p);
       const r = await moveNotes(paths.filter((p) => isInside(p, dir)).map((p) => [p, swap(p)]));
       setEmptyFolders((prev) => [...new Set(prev.map(swap))]);
       setOpenFolders((prev) => [...new Set(prev.map(swap))]);
       setFolder(swap);
-      return { fixed: r?.fixed ?? 0 };
+      const made = emptyFolders.map(swap).filter((f) => !emptyFolders.includes(f));
+      return { fixed: r?.fixed ?? 0, moves: r?.moves ?? new Map<string, string>(), made };
     },
-    [folders, paths, moveNotes, showToast],
+    [folders, paths, emptyFolders, moveNotes, showToast],
   );
 
   const moveFolder = useCallback(
@@ -823,9 +872,9 @@ export default function App() {
       const r = await relocateFolder(dir, next);
       if (!r) return;
       reveal(parent);
-      showToast(`"${dir}" 폴더를 ${parent ? `"${parent}" 안으로` : '맨 위로'} 옮겼습니다${r.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`);
+      offerUndo(`"${dir}" 폴더를 ${parent ? `"${parent}" 안으로` : '맨 위로'} 옮겼습니다${r.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`, r.moves, r.made);
     },
-    [relocateFolder, reveal, showToast],
+    [relocateFolder, reveal, offerUndo],
   );
 
   const renameFolder = useCallback(
@@ -839,9 +888,9 @@ export default function App() {
       if (next === dir) return;
       const r = await relocateFolder(dir, next);
       if (!r) return;
-      showToast(`폴더 이름을 "${name}"(으)로 바꿨습니다${r.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`);
+      offerUndo(`폴더 이름을 "${name}"(으)로 바꿨습니다${r.fixed ? ` · 노트 ${r.fixed}개의 링크 수정` : ''}`, r.moves, r.made);
     },
-    [relocateFolder, showToast],
+    [relocateFolder, offerUndo, showToast],
   );
 
   const deleteFolder = useCallback(
@@ -1727,6 +1776,12 @@ export default function App() {
           {toast}
         </div>
       )}
+      {undo && !toast && (
+        <div className="toast undo" role="status">
+          <span>{undo.text}</span>
+          <button onClick={() => void undo.run()}>되돌리기</button>
+        </div>
+      )}
     </div>
   );
 }
@@ -1751,10 +1806,14 @@ function TitleInput({
       ref.current?.setSelectionRange(path.lastIndexOf('/') + 1, stemOf(path).length);
     }
   }, [autoFocus]);
+  /** 확인 창이 뜨거나 포커스가 옮겨 갈 때 같은 이름으로 두 번 저장하지 않게 */
+  const busy = useRef(false);
   const commit = async () => {
-    if (value.trim() === stemOf(path)) return;
+    if (busy.current || value.trim() === stemOf(path)) return;
+    busy.current = true;
     const ok = await onCommit(value);
     if (!ok) setValue(stemOf(path));
+    setTimeout(() => (busy.current = false), 50);
   };
   return (
     <input

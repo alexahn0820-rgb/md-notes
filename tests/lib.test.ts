@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { extractLinks, findBacklinks, resolveLink } from '../src/lib/links';
 import { searchNotes } from '../src/lib/search';
 import { quickMemoPath, toNotePath } from '../src/lib/paths';
-import { buildTree, canMoveFolder, collectFolders, planMoves, relinkMoved, toFolderPath } from '../src/lib/folders';
+import { buildTree, canMoveFolder, collectFolders, leavesPrivate, planMoves, relinkMoved, toFolderPath } from '../src/lib/folders';
 import { displayDate, localIso, newNoteContent, parseList, splitFrontmatter, updateFrontmatter, withCreated } from '../src/lib/frontmatter';
 import { rewriteLinks } from '../src/lib/links';
 import { makeResolver } from '../src/lib/cards';
@@ -23,6 +23,7 @@ import { buildZip } from '../src/lib/exportZip';
 import { planZipImport } from '../src/lib/importZip';
 import { merge3 } from '../src/lib/merge';
 import { RelatedIndex, tokenize } from '../src/lib/related';
+import { buildContext, pickSources } from '../src/lib/ask';
 import { gitBlobSha } from '../src/sync/GitHubRemote';
 
 const note = (path: string, content: string) => ({ path, content, updatedAt: 0 });
@@ -82,6 +83,12 @@ describe('폴더', () => {
     expect([...m]).toEqual([['a/x.md', 'b/x 2.md'], ['c/x.md', 'b/x 3.md']]);
   });
 
+  it('private 밖으로 나가는 이동만 알아본다', () => {
+    expect(leavesPrivate('private/a.md', 'a.md')).toBe(true);
+    expect(leavesPrivate('private/x', '업무/x')).toBe(true);
+    expect(leavesPrivate('private/a.md', 'private/b/a.md')).toBe(false);
+    expect(leavesPrivate('a.md', 'private/a.md')).toBe(false);
+  });
   it('폴더는 제자리, 자기 안, 위키로는 못 옮기고 고정 폴더는 못 움직인다', () => {
     expect(canMoveFolder('a/b', '')).toBe(true);
     expect(canMoveFolder('a', 'ab')).toBe(true);
@@ -110,6 +117,24 @@ describe('폴더', () => {
   it('옮기지 않은 노트로 가는 링크도 지킨다', () => {
     const moves = new Map([['보관/2026/회의.md', '회의.md']]);
     expect(move('[[회의]]', ['a/회의.md', '보관/2026/회의.md'], moves)).toBe('[[a/회의]]');
+  });
+});
+
+describe('AI에게 묻기', () => {
+  it('private 폴더와 ai: false 노트는 원문도 제목·요약도 보내지 않는다', () => {
+    const notes = [
+      note('업무/계약.md', '계약 공개내용'),
+      note('private/연봉.md', '계약 비밀하나'),
+      note('private/안/병원.md', '계약 비밀둘'),
+      note('제외.md', '---\nai: false\n---\n계약 비밀셋'),
+      note('업무/private/메모.md', '다른 이야기'),
+    ];
+    const cards = buildNoteCards(notes);
+    const sources = pickSources('계약', notes, cards);
+    expect(sources.map((s) => s.path)).toEqual(['업무/계약.md']);
+    const sent = buildContext(sources, new Map(notes.map((n) => [n.path, n])), cards);
+    expect(sent).toContain('공개내용');
+    expect(sent).not.toMatch(/비밀|연봉|병원|제외/);
   });
 });
 

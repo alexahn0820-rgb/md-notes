@@ -109,7 +109,7 @@ export function AskView({ notes, cards, config, previewContext, onLink, onOpen, 
           <div className="ask-setup">
             <p>노트를 근거로 Claude가 답합니다. 본인의 Anthropic API 키가 필요합니다.</p>
             <ul className="muted small">
-              <li>질문과 관련된 노트 몇 개만 골라 보냅니다. 속성에 <code>ai: false</code>가 있는 노트는 보내지 않습니다.</li>
+              <li>질문과 관련된 노트 몇 개만 골라 보냅니다. 속성에 <code>ai: false</code>가 있거나 <code>private/</code> 폴더에 있는 노트는 보내지 않습니다.</li>
               <li>API 사용료는 키를 만든 Anthropic Console 계정에 청구됩니다. 질문 한 번에 보내는 노트 양에 따라 대략 10~300원입니다 (Opus 기준, Sonnet은 절반). 답 아래에 쓴 토큰 수가 나옵니다.</li>
               <li>키는 이 기기에만 저장되고 GitHub 동기화·백업에 들어가지 않습니다.</li>
             </ul>

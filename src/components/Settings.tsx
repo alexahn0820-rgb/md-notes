@@ -250,6 +250,7 @@ export function Settings({ settings, noteCount, onSave, onExport, onImport, kbIn
               <li><code>&gt; [!note] 제목</code> 콜아웃 상자 (note, tip, warning, danger, question …)</li>
               <li>이미지는 붙여넣거나 도구줄의 "이미지"로 넣으면 <code>attachments/</code>에 저장·동기화됩니다.</li>
               <li>목록 위의 "폴더"를 누르면 폴더 트리로 봅니다. PC에서는 노트나 폴더를 다른 폴더로 끌어다 놓고, 휴대폰에서는 옆의 ⋯ 메뉴로 옮깁니다.</li>
+              <li><code>private/</code> 폴더의 노트는 AI 정리와 "AI에게 묻기"에서 빠집니다.</li>
               <li><code>templates/</code> 폴더의 노트는 템플릿이 됩니다. "데일리"라는 이름이면 데일리 노트에 쓰입니다.</li>
             </ul>
           </details>

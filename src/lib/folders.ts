@@ -14,6 +14,9 @@ export function toFolderPath(input: string): string | null {
 
 export const joinPath = (folder: string, name: string) => (folder ? `${folder}/${name}` : name);
 
+/** private 폴더에서 밖으로 나가는 이동인지 */
+export const leavesPrivate = (from: string, to: string) => isInside(from, 'private') && !isInside(to, 'private');
+
 /** 폴더를 parent 안으로 옮길 수 있는지 (제자리, 자기 안, 고정 폴더, AI 위키는 안 된다) */
 export function canMoveFolder(dir: string, parent: string): boolean {
   if (FIXED_FOLDERS.has(dir) || isInside(dir, 'wiki')) return false;

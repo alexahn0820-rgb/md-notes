@@ -4,7 +4,7 @@ import { tokenize } from './related';
 
 /**
  * 앱 안에서 AI에게 묻기: 질문과 관련된 노트를 기기 안에서 고르고(검색), 그 노트만 Claude에게 보낸다.
- * - 속성에 ai: false 인 노트와 템플릿은 절대 보내지 않는다.
+ * - 속성에 ai: false 인 노트, private/ 폴더의 노트, 템플릿은 절대 보내지 않는다.
  */
 
 export interface AskSource {
@@ -18,7 +18,7 @@ const MAX_TOTAL_CHARS = 40000;
 const MAX_SOURCES = 8;
 const CATALOG_SIZE = 150;
 
-export const allowedForAi = (c: NoteCard) => !c.aiExcluded && !c.path.startsWith('templates/');
+export const allowedForAi = (c: NoteCard) => !c.aiExcluded && !/^(templates|private)\//i.test(c.path);
 
 /** 질문과 관련된 노트 고르기 (TF-IDF + 제목·태그·사람 가산점) */
 export function pickSources(question: string, notes: { path: string; content: string }[], cards: Map<string, NoteCard>, limit = MAX_SOURCES): AskSource[] {
